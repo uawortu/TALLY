@@ -1,0 +1,8 @@
+{
+  "name": "TALLY",
+  "description": "Mobile-first daily expense logger and Google Sheets dashboard with offline sync, fast tactile entry, and haptic feedback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
