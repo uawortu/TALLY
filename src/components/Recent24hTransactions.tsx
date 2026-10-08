@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Trash2, RefreshCw, AlertTriangle, Clock } from 'lucide-react';
+import { Trash2, RefreshCw, AlertTriangle, Clock, Camera, X } from 'lucide-react';
 import { ExpenseEntry } from '../types';
 import { CATEGORY_MAP } from '../utils/categories';
 import { formatNaira } from '../utils/math';
@@ -12,6 +12,7 @@ interface Props {
   deletingId: string | null;
   hapticEnabled: boolean;
   title?: string;
+  showAllIfPastMonth?: boolean;
 }
 
 export const Recent24hTransactions: React.FC<Props> = ({
@@ -20,21 +21,47 @@ export const Recent24hTransactions: React.FC<Props> = ({
   deletingId,
   hapticEnabled,
   title = 'Recent Transactions (Past 24 Hours)',
+  showAllIfPastMonth = false,
 }) => {
   const [confirmItem, setConfirmItem] = useState<ExpenseEntry | null>(null);
+  const [previewReceipt, setPreviewReceipt] = useState<string | null>(null);
 
-  // Filter all transactions logged in the past 24 hours
-  const twentyFourHoursAgo = Date.now() - 24 * 60 * 60 * 1000;
-  const recent24hList = transactions.filter((tx) => {
-    if (tx.timestamp) {
-      return tx.timestamp >= twentyFourHoursAgo;
-    }
-    if (tx.date) {
-      const txTime = new Date(tx.date).getTime();
-      return !isNaN(txTime) && txTime >= twentyFourHoursAgo;
-    }
-    return false;
-  });
+  // Filter transactions: if showAllIfPastMonth, show transactions list directly; otherwise strictly past 24 hours
+  const now = Date.now();
+  const twentyFourHoursAgo = now - 24 * 60 * 60 * 1000;
+  const recent24hList = showAllIfPastMonth
+    ? [...transactions].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+    : transactions
+        .filter((tx) => {
+          // 1. If explicit timestamp exists (from app log or sheet)
+          if (tx.timestamp) {
+            return (
+              tx.timestamp >= twentyFourHoursAgo &&
+              tx.timestamp <= now + 5 * 60 * 1000
+            );
+          }
+          // 2. If date string exists (e.g., "2026-10-08")
+          if (tx.date) {
+            const dateObj = new Date(
+              tx.date.includes('T') ? tx.date : `${tx.date}T12:00:00`
+            );
+            const txTime = dateObj.getTime();
+            if (!isNaN(txTime)) {
+              return (
+                txTime >= twentyFourHoursAgo &&
+                txTime <= now + 5 * 60 * 1000
+              );
+            }
+          }
+          // 3. Fallback: match today's day number
+          if (tx.day) {
+            const today = new Date().getDate();
+            const txDay = parseInt(String(tx.day), 10);
+            return txDay === today;
+          }
+          return false;
+        })
+        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
   const handleOpenConfirm = (entry: ExpenseEntry) => {
     if (deletingId) return;
@@ -102,7 +129,21 @@ export const Recent24hTransactions: React.FC<Props> = ({
                 </div>
 
                 {/* Right: Amount & Red Trash Delete Icon */}
-                <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
+                  {tx.receiptBase64 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerLightHaptic(hapticEnabled);
+                        setPreviewReceipt(tx.receiptBase64!);
+                      }}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-cyan-950 text-cyan-400 border border-slate-700 hover:border-cyan-500/50 transition cursor-pointer"
+                      title="View attached receipt"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+
                   <span className="font-mono font-bold text-xs text-white">
                     ₦{formatNaira(tx.amount)}
                   </span>
@@ -175,6 +216,35 @@ export const Recent24hTransactions: React.FC<Props> = ({
               >
                 Delete
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Attached Receipt Photo Modal Preview */}
+      {previewReceipt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+          <div className="w-full max-w-sm rounded-2xl bg-[#1e293b] border border-slate-700 p-4 shadow-2xl relative">
+            <div className="flex items-center justify-between mb-3">
+              <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
+                <Camera className="w-4 h-4 text-cyan-400" />
+                <span>Attached Receipt</span>
+              </h4>
+              <button
+                type="button"
+                onClick={() => setPreviewReceipt(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 transition cursor-pointer"
+                title="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="rounded-xl overflow-hidden border border-slate-800 bg-slate-950 flex items-center justify-center max-h-[70vh]">
+              <img
+                src={previewReceipt}
+                alt="Receipt"
+                className="w-full h-auto max-h-[65vh] object-contain"
+              />
             </div>
           </div>
         </div>

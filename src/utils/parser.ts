@@ -43,7 +43,7 @@ export function parseMultiItemNote(input: string, fallbackCategory: CategoryId):
       const amount = parseFloat(match1[1]);
       const note = match1[2].trim();
       if (!isNaN(amount) && amount > 0 && note.length > 0) {
-        const category = detectCategoryFromKeyword(note);
+        const category = detectCategoryFromKeyword(note, fallbackCategory);
         parsedItems.push({ amount, category, note });
         continue;
       }
@@ -51,7 +51,7 @@ export function parseMultiItemNote(input: string, fallbackCategory: CategoryId):
       const note = match2[1].trim();
       const amount = parseFloat(match2[2]);
       if (!isNaN(amount) && amount > 0 && note.length > 0) {
-        const category = detectCategoryFromKeyword(note);
+        const category = detectCategoryFromKeyword(note, fallbackCategory);
         parsedItems.push({ amount, category, note });
         continue;
       }

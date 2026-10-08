@@ -29,6 +29,7 @@ export interface ExpenseEntry {
   category: CategoryId;
   categoryName: string;
   note: string;
+  receiptBase64?: string;
   date: string; // ISO date string YYYY-MM-DD
   day?: string | number; // e.g. "27" or "2026-09-27"
   timestamp: number;
@@ -53,12 +54,26 @@ export interface AppConfig {
   hapticEnabled: boolean;
   themeAccent: ThemeAccentId;
   customEmojis?: Partial<Record<CategoryId, string>>;
+  dailyBudget?: number; // Daily spend target in Naira (0 or undefined = disabled)
 }
 
 export interface ParsedSplitItem {
   amount: number;
   category: CategoryId;
   note: string;
+  receiptBase64?: string;
+}
+
+export interface SheetBudget {
+  total: number;
+  food?: number;
+  airtime?: number;
+  transport?: number;
+  misc?: number;
+  electricity?: number;
+  pos?: number;
+  remaining?: number;
+  savingsGoal?: number;
 }
 
 export interface SheetTotals {
@@ -66,5 +81,13 @@ export interface SheetTotals {
   totalSpent: number;
   breakdown: Record<string, number>;
   lastSynced?: number;
+  budget?: SheetBudget;
+}
+
+export type StatsCardId = 'totalSpend' | 'scoreChart' | 'categoryBreakdown' | 'recentFeed';
+
+export interface StatsCardLayoutItem {
+  id: StatsCardId;
+  visible: boolean;
 }
 

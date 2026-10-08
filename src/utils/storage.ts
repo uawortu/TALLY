@@ -25,6 +25,7 @@ export function getDefaultConfig(): AppConfig {
     hapticEnabled: true,
     themeAccent: 'emerald',
     customEmojis: {},
+    dailyBudget: 0,
   };
 }
 
@@ -148,11 +149,50 @@ export function exportTransactionsToCSV(transactions: ExpenseEntry[]): void {
   URL.revokeObjectURL(url);
 }
 
-export function loadSheetTotals(): SheetTotals | null {
+export function normalizeMonthName(rawMonth?: string | null): string {
+  if (!rawMonth) return '';
+  const clean = rawMonth.trim().toUpperCase();
+  for (let i = 0; i < MONTH_NAMES.length; i++) {
+    const m = MONTH_NAMES[i];
+    if (clean === m || clean.startsWith(m.substring(0, 3)) || m.startsWith(clean.substring(0, 3))) {
+      return m;
+    }
+  }
+  return clean;
+}
+
+const SHEET_TOTALS_MAP_KEY = 'nairatrack_sheet_totals_map';
+
+export function loadSheetTotalsMap(): Record<string, SheetTotals> {
   try {
+    const raw = localStorage.getItem(SHEET_TOTALS_MAP_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+export function loadSheetTotals(month?: string): SheetTotals | null {
+  try {
+    const cleanMonth = !month || month === 'AUTO'
+      ? getCurrentMonthName()
+      : normalizeMonthName(month);
+
+    const map = loadSheetTotalsMap();
+    if (map[cleanMonth]) {
+      return map[cleanMonth];
+    }
+
     const raw = localStorage.getItem(SHEET_TOTALS_KEY);
     if (!raw) return null;
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.month) return null;
+
+    if (normalizeMonthName(parsed.month) === cleanMonth) {
+      return parsed;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -163,7 +203,12 @@ export function saveSheetTotals(totals: SheetTotals | null): void {
     if (!totals) {
       localStorage.removeItem(SHEET_TOTALS_KEY);
     } else {
-      localStorage.setItem(SHEET_TOTALS_KEY, JSON.stringify(totals));
+      const cleanMonth = totals.month ? normalizeMonthName(totals.month) : getCurrentMonthName();
+      const normalizedTotals: SheetTotals = { ...totals, month: cleanMonth };
+      localStorage.setItem(SHEET_TOTALS_KEY, JSON.stringify(normalizedTotals));
+      const map = loadSheetTotalsMap();
+      map[cleanMonth] = normalizedTotals;
+      localStorage.setItem(SHEET_TOTALS_MAP_KEY, JSON.stringify(map));
     }
   } catch (err) {
     console.error('Failed to save sheet totals', err);

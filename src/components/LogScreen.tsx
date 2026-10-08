@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Check, Sparkles, Layers, AlertCircle, ArrowRight, RefreshCw } from 'lucide-react';
+import { Check, Sparkles, Layers, AlertCircle, ArrowRight, Camera, X, ImageIcon, Target } from 'lucide-react';
 import { CategoryId, ExpenseEntry } from '../types';
 import { CATEGORIES, CATEGORY_MAP } from '../utils/categories';
 import { evaluateExpression, formatNaira } from '../utils/math';
@@ -7,12 +7,15 @@ import { parseMultiItemNote } from '../utils/parser';
 import { playSuccessChime } from '../utils/sound';
 import { triggerSuccessHaptic, triggerLightHaptic, triggerErrorHaptic } from '../utils/haptics';
 import { formatExpenseNote } from '../utils/formatNote';
+import { compressImageToThumbnail } from '../utils/imageCompressor';
 
 interface Props {
-  onLogExpense: (entries: Omit<ExpenseEntry, 'id' | 'timestamp' | 'synced'>[]) => Promise<void>;
+  onLogExpense: (entries: Omit<ExpenseEntry, 'id' | 'timestamp' | 'synced'>[]) => void | Promise<void>;
   targetMonth: string;
   soundEnabled: boolean;
   hapticEnabled: boolean;
+  dailyBudget?: number;
+  transactions?: ExpenseEntry[];
 }
 
 export const LogScreen: React.FC<Props> = ({
@@ -20,19 +23,23 @@ export const LogScreen: React.FC<Props> = ({
   targetMonth,
   soundEnabled,
   hapticEnabled,
+  dailyBudget,
+  transactions = [],
 }) => {
   const [selectedDateMode, setSelectedDateMode] = useState<'today' | 'yesterday'>('today');
   const [amountStr, setAmountStr] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<CategoryId>('food');
   const [noteStr, setNoteStr] = useState<string>('');
+  const [receiptImage, setReceiptImage] = useState<string | null>(null);
+  const [isCompressingReceipt, setIsCompressingReceipt] = useState<boolean>(false);
   const [autoSplitEnabled, setAutoSplitEnabled] = useState<boolean>(true);
-  const [isSuccessState, setIsSuccessState] = useState<boolean>(false);
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [justLogged, setJustLogged] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isShaking, setIsShaking] = useState<boolean>(false);
 
   const amountInputRef = useRef<HTMLInputElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const activeCategories = CATEGORIES;
   const categoryMap = CATEGORY_MAP;
@@ -91,6 +98,37 @@ export const LogScreen: React.FC<Props> = ({
   // Mandatory Note Validation check
   const isNoteEmpty = !noteStr.trim();
 
+  // Calculate today's total spend so far
+  const todaySpent = useMemo(() => {
+    if (!transactions || transactions.length === 0) return 0;
+    return transactions.reduce((sum, t) => {
+      const isToday =
+        t.date === dateInfo.todayIso ||
+        String(t.day) === String(dateInfo.todayDayNumber) ||
+        Number(t.day) === Number(dateInfo.todayDayNumber);
+      return isToday ? sum + (Number(t.amount) || 0) : sum;
+    }, 0);
+  }, [transactions, dateInfo.todayIso, dateInfo.todayDayNumber]);
+
+  // Daily budget monitoring calculation
+  const budgetInfo = useMemo(() => {
+    if (!dailyBudget || dailyBudget <= 0) return null;
+    const spent = todaySpent;
+    const ratio = spent / dailyBudget;
+    const percent = Math.round(ratio * 100);
+    const remaining = Math.max(0, dailyBudget - spent);
+    const isExceeded = spent >= dailyBudget;
+    const isApproaching = !isExceeded && ratio >= 0.8;
+    return {
+      dailyBudget,
+      spent,
+      percent,
+      remaining,
+      isExceeded,
+      isApproaching,
+    };
+  }, [dailyBudget, todaySpent]);
+
   // Quick-Add Amount Chips: [+100], [+200], [+500], [+1000], [+2000], and [Clear]
   const handleQuickAdd = (value: number) => {
     triggerLightHaptic(hapticEnabled);
@@ -128,12 +166,40 @@ export const LogScreen: React.FC<Props> = ({
     setTimeout(() => setIsShaking(false), 500);
   };
 
-  const handleSubmit = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (isSubmitting || isSuccessState) return;
+  // Receipt image selection & compression
+  const handleReceiptFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    triggerLightHaptic(hapticEnabled);
+    setIsCompressingReceipt(true);
     setErrorMessage(null);
 
-    // Rule 1: Mandatory Note Rule. Button blocks submission with shake animation and warning message if empty
+    try {
+      const compressedDataUrl = await compressImageToThumbnail(file, 800, 0.72);
+      setReceiptImage(compressedDataUrl);
+    } catch (err) {
+      console.error('Failed to process receipt photo', err);
+      triggerShake('Failed to load receipt photo');
+    } finally {
+      setIsCompressingReceipt(false);
+    }
+  };
+
+  const handleRemoveReceipt = () => {
+    triggerLightHaptic(hapticEnabled);
+    setReceiptImage(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  // ZERO-DELAY OPTIMISTIC LOGGING
+  const handleSubmit = (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setErrorMessage(null);
+
+    // Rule 1: Mandatory Note Rule.
     if (isNoteEmpty) {
       triggerShake('Note / Details is strictly required to log');
       noteInputRef.current?.focus();
@@ -151,9 +217,11 @@ export const LogScreen: React.FC<Props> = ({
         ? new Date(activeIsoDate).toLocaleDateString('en-US', { month: 'long' }).toUpperCase()
         : targetMonth;
 
+    let entriesToCreate: Omit<ExpenseEntry, 'id' | 'timestamp' | 'synced'>[] = [];
+
     // Case 1: Multi-item auto-split batch logging
     if (isMultiItem && detectedSplitItems) {
-      const entriesToCreate = detectedSplitItems.map((item) => ({
+      entriesToCreate = detectedSplitItems.map((item, idx) => ({
         amount: item.amount,
         rawExpression: String(item.amount),
         category: item.category,
@@ -162,78 +230,73 @@ export const LogScreen: React.FC<Props> = ({
         date: activeIsoDate,
         day: activeDayValue,
         month: currentMonth,
+        receiptBase64: idx === 0 ? receiptImage || undefined : undefined,
       }));
-
-      await executeSubmit(entriesToCreate);
-      return;
-    }
-
-    // Case 2: Standard single expense logging
-    if (!amountStr.trim()) {
-      triggerShake('Please enter an amount or tap a quick chip');
-      amountInputRef.current?.focus();
-      return;
-    }
-
-    const evalResult = evaluateExpression(amountStr);
-    if (evalResult.error || evalResult.value === null || evalResult.value <= 0) {
-      triggerShake(evalResult.error || 'Please enter a valid positive amount');
-      amountInputRef.current?.focus();
-      return;
-    }
-
-    const singleEntry = [
-      {
-        amount: evalResult.value,
-        rawExpression: amountStr.trim(),
-        category: selectedCategory,
-        categoryName: categoryMap[selectedCategory].name,
-        note: formatExpenseNote(noteStr.trim(), evalResult.value),
-        date: activeIsoDate,
-        day: activeDayValue,
-        month: currentMonth,
-      },
-    ];
-
-    await executeSubmit(singleEntry);
-  };
-
-  const executeSubmit = async (
-    entries: Omit<ExpenseEntry, 'id' | 'timestamp' | 'synced'>[]
-  ) => {
-    if (isSubmitting || isSuccessState) return;
-    setIsSubmitting(true);
-    try {
-      // Native vibration on log
-      triggerSuccessHaptic(hapticEnabled);
-
-      // Play synthesized audio ping sound (the only sound in the app)
-      playSuccessChime(soundEnabled);
-
-      // Morph button into animated circular green checkmark for 1.2s
-      setIsSuccessState(true);
-
-      // Call parent log handler
-      await onLogExpense(entries);
-
-      // Reset form after delay
-      setTimeout(() => {
-        setIsSuccessState(false);
-        setAmountStr('');
-        setNoteStr('');
-        setErrorMessage(null);
-        setIsSubmitting(false);
+    } else {
+      // Case 2: Standard single expense logging
+      if (!amountStr.trim()) {
+        triggerShake('Please enter an amount or tap a quick chip');
         amountInputRef.current?.focus();
-      }, 1200);
-    } catch {
-      setIsSubmitting(false);
-      setIsSuccessState(false);
-      triggerShake('Failed to log expense. Please try again.');
+        return;
+      }
+
+      const evalResult = evaluateExpression(amountStr);
+      if (evalResult.error || evalResult.value === null || evalResult.value <= 0) {
+        triggerShake(evalResult.error || 'Please enter a valid positive amount');
+        amountInputRef.current?.focus();
+        return;
+      }
+
+      entriesToCreate = [
+        {
+          amount: evalResult.value,
+          rawExpression: amountStr.trim(),
+          category: selectedCategory,
+          categoryName: categoryMap[selectedCategory].name,
+          note: formatExpenseNote(noteStr.trim(), evalResult.value),
+          date: activeIsoDate,
+          day: activeDayValue,
+          month: currentMonth,
+          receiptBase64: receiptImage || undefined,
+        },
+      ];
     }
+
+    // 1. Play haptic and ping sound immediately
+    triggerSuccessHaptic(hapticEnabled);
+    playSuccessChime(soundEnabled);
+
+    // 2. Clear inputs immediately and refocus amount input (ZERO FREEZE)
+    setAmountStr('');
+    setNoteStr('');
+    setReceiptImage(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+    setErrorMessage(null);
+    amountInputRef.current?.focus();
+
+    // 3. Quick momentary flash feedback (400ms) without locking inputs
+    setJustLogged(true);
+    setTimeout(() => {
+      setJustLogged(false);
+    }, 450);
+
+    // 4. Send the request to the webhook silently in the background
+    onLogExpense(entriesToCreate);
   };
 
   return (
     <div className="w-full max-w-md mx-auto px-4 pb-24 pt-2">
+      {/* Hidden File Input for Camera/Photo Picker */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleReceiptFileChange}
+      />
+
       {/* 1. Date Toggle: Horizontal pill toggle at top */}
       <div className="flex items-center justify-center mb-4">
         <div className="bg-[#1e293b]/90 p-1 rounded-2xl border border-slate-700/80 flex items-center shadow-inner w-full max-w-xs">
@@ -248,16 +311,14 @@ export const LogScreen: React.FC<Props> = ({
                 ? 'text-white shadow-md'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
-            style={{
-              backgroundColor: selectedDateMode === 'today' ? 'var(--accent-color)' : 'transparent',
-            }}
+            style={
+              selectedDateMode === 'today'
+                ? { backgroundColor: 'var(--accent-color)' }
+                : undefined
+            }
           >
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                selectedDateMode === 'today' ? 'bg-white' : 'bg-emerald-400'
-              }`}
-            />
-            <span>Today ({dateInfo.todayLabel})</span>
+            <span>Today</span>
+            <span className="text-[10px] opacity-80 font-mono">({dateInfo.todayLabel})</span>
           </button>
 
           <button
@@ -271,103 +332,159 @@ export const LogScreen: React.FC<Props> = ({
                 ? 'text-white shadow-md'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
-            style={{
-              backgroundColor: selectedDateMode === 'yesterday' ? 'var(--accent-color)' : 'transparent',
-            }}
+            style={
+              selectedDateMode === 'yesterday'
+                ? { backgroundColor: 'var(--accent-color)' }
+                : undefined
+            }
           >
-            <span>Yesterday ({dateInfo.yesterdayLabel})</span>
+            <span>Yesterday</span>
+            <span className="text-[10px] opacity-80 font-mono">({dateInfo.yesterdayLabel})</span>
           </button>
         </div>
       </div>
 
-      {/* 2. Quick-Add Amount Chips: [+100], [+200], [+500], [+1000], [+2000], and [Clear] */}
-      <div className="flex items-center justify-between gap-1.5 mb-3 overflow-x-auto no-scrollbar py-1">
+      {/* Daily Budget Monitoring Indicator (if configured) */}
+      {budgetInfo && (
+        <div
+          className={`mb-3.5 p-3 rounded-2xl border transition-all shadow-sm ${
+            budgetInfo.isExceeded
+              ? 'bg-rose-950/40 border-rose-500/50 text-rose-200'
+              : budgetInfo.isApproaching
+              ? 'bg-amber-950/40 border-amber-500/50 text-amber-200'
+              : 'bg-[#1e293b]/70 border-slate-700/70 text-slate-300'
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs mb-1.5 font-medium">
+            <span className="flex items-center gap-1.5">
+              <Target
+                className="w-3.5 h-3.5"
+                style={{
+                  color: budgetInfo.isExceeded
+                    ? '#f43f5e'
+                    : budgetInfo.isApproaching
+                    ? '#f59e0b'
+                    : 'var(--accent-color)',
+                }}
+              />
+              <span className="font-semibold text-white">
+                {budgetInfo.isExceeded
+                  ? 'Daily Limit Exceeded'
+                  : budgetInfo.isApproaching
+                  ? 'Approaching Daily Limit'
+                  : 'Daily Spend Target'}
+              </span>
+            </span>
+
+            <span className="font-mono text-[11px] font-bold">
+              ₦{formatNaira(budgetInfo.spent)} / ₦{formatNaira(budgetInfo.dailyBudget)}
+              <span className="ml-1 opacity-75">({budgetInfo.percent}%)</span>
+            </span>
+          </div>
+
+          {/* Mini progress bar */}
+          <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden mb-1.5">
+            <div
+              className={`h-full rounded-full transition-all duration-500 ${
+                budgetInfo.isExceeded
+                  ? 'bg-rose-500'
+                  : budgetInfo.isApproaching
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-500'
+              }`}
+              style={{
+                width: `${Math.min(100, budgetInfo.percent)}%`,
+                backgroundColor:
+                  !budgetInfo.isExceeded && !budgetInfo.isApproaching
+                    ? 'var(--accent-color)'
+                    : undefined,
+              }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
+            <span>
+              {budgetInfo.isExceeded
+                ? `Exceeded by ₦${formatNaira(budgetInfo.spent - budgetInfo.dailyBudget)}`
+                : `₦${formatNaira(budgetInfo.remaining)} remaining today`}
+            </span>
+            <span className="opacity-75">Today's Spend</span>
+          </div>
+        </div>
+      )}
+
+      {/* 2. Amount Input Card with Live Math Evaluation & Naira Symbol */}
+      <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-5 shadow-xl relative overflow-hidden mb-3">
+        <div className="flex items-center justify-between text-xs text-slate-400 font-medium mb-1">
+          <span>Amount</span>
+          {evaluatedAmount && evaluatedAmount.value !== null && evaluatedAmount.value > 0 && (
+            <span className="font-mono text-emerald-400 font-semibold text-xs flex items-center gap-1 animate-in fade-in">
+              <Check className="w-3 h-3 stroke-[3]" />
+              = ₦{formatNaira(evaluatedAmount.value)}
+            </span>
+          )}
+        </div>
+
+        <div className="relative flex items-center">
+          <span
+            className="text-3xl font-extrabold select-none mr-2 font-mono"
+            style={{ color: 'var(--accent-color)' }}
+          >
+            ₦
+          </span>
+
+          <input
+            ref={amountInputRef}
+            type="text"
+            inputMode="decimal"
+            value={amountStr}
+            onChange={(e) => {
+              setAmountStr(e.target.value);
+              setErrorMessage(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                noteInputRef.current?.focus();
+              }
+            }}
+            placeholder="0 or 2500+1200"
+            className="w-full bg-transparent text-3xl font-extrabold text-white placeholder-slate-600 focus:outline-none font-mono tracking-tight"
+          />
+        </div>
+
+        {evaluatedAmount?.error && (
+          <p className="text-[11px] text-rose-400 mt-1 font-mono">{evaluatedAmount.error}</p>
+        )}
+      </div>
+
+      {/* 3. Quick-Add Amount Chips: [+100], [+200], [+500], [+1000], [+2000], [Clear] */}
+      <div className="grid grid-cols-6 gap-1.5 mb-4">
         {[100, 200, 500, 1000, 2000].map((val) => (
           <button
             key={val}
             type="button"
             onClick={() => handleQuickAdd(val)}
-            className="flex-1 min-w-[54px] py-2 px-1 rounded-xl bg-[#1e293b]/90 hover:bg-slate-700 active:scale-95 border border-slate-700 text-xs font-mono font-semibold transition shadow-sm touch-manipulation cursor-pointer text-center"
-            style={{ color: 'var(--accent-color)' }}
+            className="py-2 px-1 rounded-xl bg-[#1e293b]/90 hover:bg-slate-700 active:scale-95 border border-slate-700 text-slate-200 text-xs font-mono font-bold transition flex items-center justify-center shadow-sm cursor-pointer"
           >
             +{val >= 1000 ? `${val / 1000}k` : val}
           </button>
         ))}
+
         <button
           type="button"
           onClick={handleClearAmount}
-          className="min-w-[50px] py-2 px-2 rounded-xl bg-[#1e293b]/50 hover:bg-red-500/20 active:scale-95 border border-slate-700/80 text-slate-400 hover:text-red-300 text-xs font-medium transition touch-manipulation cursor-pointer"
+          className="py-2 px-1 rounded-xl bg-slate-800/80 hover:bg-rose-950/40 hover:border-rose-700/50 active:scale-95 border border-slate-700 text-slate-400 hover:text-rose-400 text-xs font-semibold transition flex items-center justify-center cursor-pointer"
         >
           Clear
         </button>
       </div>
 
-      {/* 3. Amount Input Field: Large auto-focused text field */}
-      <div className="relative mb-4">
-        <div
-          className="relative rounded-2xl bg-[#1e293b]/90 border-2 border-slate-700 transition-all p-3.5 shadow-lg focus-within:ring-2"
-          style={{
-            borderColor: evaluatedAmount && !evaluatedAmount.error ? 'var(--accent-border)' : undefined,
-          }}
-        >
-          <div className="flex items-baseline justify-between">
-            <span
-              className="text-2xl font-bold select-none mr-2 font-mono"
-              style={{ color: 'var(--accent-color)' }}
-            >
-              ₦
-            </span>
-            <input
-              ref={amountInputRef}
-              type="text"
-              inputMode="text"
-              value={amountStr}
-              onChange={(e) => {
-                setAmountStr(e.target.value);
-                setErrorMessage(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  if (isNoteEmpty) {
-                    noteInputRef.current?.focus();
-                  } else {
-                    handleSubmit();
-                  }
-                }
-              }}
-              placeholder="0 or 800+700"
-              className="w-full bg-transparent text-2xl font-bold text-white placeholder-slate-500 focus:outline-none font-mono tracking-tight"
-            />
-          </div>
-
-          {/* Inline math evaluation preview */}
-          {evaluatedAmount && evaluatedAmount.value !== null && evaluatedAmount.value > 0 && amountStr.match(/[+\-*/]/) && (
-            <div className="mt-1 flex items-center justify-between text-xs font-mono border-t border-slate-700/60 pt-1.5">
-              <span className="text-slate-400 flex items-center gap-1">
-                <Sparkles className="w-3 h-3" style={{ color: 'var(--accent-color)' }} />
-                Expression total:
-              </span>
-              <span className="font-bold text-sm" style={{ color: 'var(--accent-color)' }}>
-                = ₦{formatNaira(evaluatedAmount.value)}
-              </span>
-            </div>
-          )}
-
-          {evaluatedAmount && evaluatedAmount.error && amountStr.trim().length > 0 && (
-            <div className="mt-1 text-[11px] text-amber-400 font-mono flex items-center gap-1">
-              <AlertCircle className="w-3 h-3 shrink-0" />
-              <span>{evaluatedAmount.error}</span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* 4. Category Quick-Select: 6 prominent, clean toggle buttons in a 3x2 grid */}
+      {/* 4. Category Selector (2x3 Grid with High-Contrast Selected State) */}
       <div className="mb-4">
         <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
           Category
         </label>
-
         <div className="grid grid-cols-3 gap-2">
           {activeCategories.map((cat) => {
             const isSelected = selectedCategory === cat.id;
@@ -376,22 +493,24 @@ export const LogScreen: React.FC<Props> = ({
                 key={cat.id}
                 type="button"
                 onClick={() => handleCategorySelect(cat.id)}
-                className={`flex flex-col items-center justify-center p-3 rounded-xl border text-center transition-all active:scale-95 touch-manipulation cursor-pointer ${
+                className={`py-3 px-2 rounded-2xl flex flex-col items-center justify-center gap-1 transition-all duration-200 cursor-pointer border ${
                   isSelected
-                    ? `${cat.bgColor} border-current ring-2 shadow-md`
-                    : 'bg-[#1e293b]/70 border-slate-700/70 hover:bg-[#1e293b] text-slate-300'
+                    ? 'shadow-md scale-[1.02]'
+                    : 'bg-[#1e293b]/80 border-slate-700/70 text-slate-300 hover:bg-slate-800'
                 }`}
-                style={{
-                  color: isSelected ? 'var(--accent-color)' : undefined,
-                  borderColor: isSelected ? 'var(--accent-color)' : undefined,
-                }}
+                style={
+                  isSelected
+                    ? {
+                        backgroundColor: 'var(--accent-bg)',
+                        borderColor: 'var(--accent-color)',
+                        color: '#ffffff',
+                        boxShadow: '0 0 16px var(--accent-ring)',
+                      }
+                    : undefined
+                }
               >
-                <span className="text-2xl mb-1 select-none">{cat.emoji}</span>
-                <span
-                  className={`text-xs font-medium tracking-tight ${
-                    isSelected ? 'text-white font-bold' : 'text-slate-300'
-                  }`}
-                >
+                <span className="text-xl select-none">{cat.emoji}</span>
+                <span className="text-xs font-bold truncate max-w-full tracking-tight">
                   {cat.name}
                 </span>
               </button>
@@ -400,53 +519,103 @@ export const LogScreen: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 5. Notes / Details Input (STRICTLY REQUIRED) */}
-      <div className="mb-5">
+      {/* 5. Note / Details Input with Receipt Camera Button */}
+      <div className="mb-4">
         <div className="flex items-center justify-between mb-1.5">
-          <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+          <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1">
             <span>Note / Details</span>
-            <span className="text-rose-400 text-xs font-bold">*Required</span>
+            <span className="text-rose-400 font-bold">*</span>
           </label>
-          {detectedSplitItems && (
-            <button
-              type="button"
-              onClick={() => {
-                triggerLightHaptic(hapticEnabled);
-                setAutoSplitEnabled(!autoSplitEnabled);
-              }}
-              className="text-[11px] font-medium flex items-center gap-1 px-2 py-0.5 rounded-md border transition cursor-pointer"
-              style={{
-                backgroundColor: autoSplitEnabled ? 'var(--accent-bg)' : '#1e293b',
-                borderColor: autoSplitEnabled ? 'var(--accent-border)' : '#334155',
-                color: autoSplitEnabled ? 'var(--accent-color)' : '#94a3b8',
-              }}
-            >
-              <Layers className="w-3 h-3" />
-              <span>Auto-split: {autoSplitEnabled ? 'ON' : 'OFF'}</span>
-            </button>
-          )}
+
+          {/* Auto-Split toggle indicator */}
+          <button
+            type="button"
+            onClick={() => {
+              triggerLightHaptic(hapticEnabled);
+              setAutoSplitEnabled(!autoSplitEnabled);
+            }}
+            className={`text-[10px] font-mono px-2 py-0.5 rounded-full border transition flex items-center gap-1 cursor-pointer ${
+              autoSplitEnabled
+                ? 'bg-cyan-950/80 text-cyan-300 border-cyan-500/40'
+                : 'bg-slate-800 text-slate-500 border-slate-700'
+            }`}
+          >
+            <Layers className="w-2.5 h-2.5" />
+            <span>Split: {autoSplitEnabled ? 'ON' : 'OFF'}</span>
+          </button>
         </div>
 
-        <input
-          ref={noteInputRef}
-          type="text"
-          value={noteStr}
-          onChange={(e) => {
-            setNoteStr(e.target.value);
-            setErrorMessage(null);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              handleSubmit();
-            }
-          }}
-          placeholder="e.g., shawarma and drink or 1200 shawarma, 300 keke"
-          className={`w-full bg-[#1e293b]/90 border rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none transition shadow-sm ${
-            isNoteEmpty && errorMessage
-              ? 'border-rose-500/80 ring-2 ring-rose-500/30'
-              : 'border-slate-700 focus:border-slate-500'
-          }`}
-        />
+        {/* Input container with camera attachment button */}
+        <div className="relative flex items-center">
+          <input
+            ref={noteInputRef}
+            type="text"
+            value={noteStr}
+            onChange={(e) => {
+              setNoteStr(e.target.value);
+              setErrorMessage(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleSubmit();
+              }
+            }}
+            placeholder="e.g., shawarma and drink or 1200 shawarma, 300 keke"
+            className={`w-full bg-[#1e293b]/90 border rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none transition shadow-sm ${
+              isNoteEmpty && errorMessage
+                ? 'border-rose-500/80 ring-2 ring-rose-500/30'
+                : 'border-slate-700 focus:border-slate-500'
+            }`}
+          />
+
+          {/* Camera / Receipt Attachment Button */}
+          <button
+            type="button"
+            onClick={() => {
+              triggerLightHaptic(hapticEnabled);
+              fileInputRef.current?.click();
+            }}
+            disabled={isCompressingReceipt}
+            className={`absolute right-2 p-1.5 rounded-lg transition cursor-pointer flex items-center justify-center ${
+              receiptImage
+                ? 'bg-cyan-500 text-slate-950 hover:bg-cyan-400 shadow-sm'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
+            }`}
+            title="Snap or attach receipt photo"
+          >
+            <Camera className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Receipt Attachment Preview Badge */}
+        {receiptImage && (
+          <div className="mt-2.5 flex items-center justify-between p-2 rounded-xl bg-slate-900/90 border border-cyan-500/40 animate-in fade-in duration-200">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src={receiptImage}
+                alt="Receipt preview"
+                className="w-9 h-9 rounded-lg object-cover border border-cyan-500/50 shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <ImageIcon className="w-3 h-3 text-cyan-400" />
+                  <span className="text-xs font-semibold text-white">Receipt Attached</span>
+                </div>
+                <p className="text-[10px] text-cyan-300 font-mono truncate">Ready to upload with entry</p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleRemoveReceipt}
+              className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+              title="Remove receipt"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Multi-Item Auto-Split Detection Card */}
         {isMultiItem && detectedSplitItems && (
@@ -465,7 +634,7 @@ export const LogScreen: React.FC<Props> = ({
             </div>
             <div className="space-y-1.5">
               {detectedSplitItems.map((item, idx) => {
-                const cat = categoryMap[item.category];
+                const cat = categoryMap[item.category] || categoryMap.misc;
                 return (
                   <div
                     key={idx}
@@ -495,46 +664,36 @@ export const LogScreen: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 6. Submit Button: Unified Theme Color Tone */}
+      {/* 6. Submit Button: ZERO-DELAY OPTIMISTIC SUBMIT */}
       <div className={isShaking ? 'animate-shake' : ''}>
         <button
           type="button"
           onClick={() => handleSubmit()}
-          disabled={isSuccessState || isSubmitting}
-          className={`w-full py-4 px-6 rounded-2xl font-bold text-base transition-all duration-300 flex items-center justify-center select-none touch-manipulation border shadow-lg ${
-            isSubmitting
-              ? 'cursor-not-allowed opacity-80'
-              : isNoteEmpty
+          className={`w-full py-4 px-6 rounded-2xl font-bold text-base transition-all duration-200 flex items-center justify-center select-none touch-manipulation border shadow-lg ${
+            isNoteEmpty
               ? 'cursor-not-allowed'
-              : 'cursor-pointer'
+              : 'cursor-pointer active:scale-[0.98]'
           }`}
           style={{
-            backgroundColor: isSuccessState
-              ? 'var(--accent-color)'
+            backgroundColor: justLogged
+              ? '#10b981'
               : isNoteEmpty
               ? 'var(--accent-bg)'
               : 'var(--accent-color)',
             borderColor: isNoteEmpty ? 'var(--accent-border)' : 'transparent',
             color: isNoteEmpty ? 'var(--accent-color)' : '#ffffff',
-            boxShadow: isSuccessState
-              ? '0 0 24px var(--accent-ring)'
+            boxShadow: justLogged
+              ? '0 0 24px rgba(16, 185, 129, 0.4)'
               : isNoteEmpty
               ? 'none'
               : '0 8px 24px var(--accent-ring)',
-            opacity: isNoteEmpty && !isSubmitting ? 0.85 : 1,
+            opacity: isNoteEmpty ? 0.85 : 1,
           }}
         >
-          {isSuccessState ? (
-            <div className="flex items-center gap-2 animate-in zoom-in-50 duration-200">
-              <div className="w-6 h-6 rounded-full bg-slate-950 text-white flex items-center justify-center">
-                <Check className="w-4 h-4 stroke-[3]" />
-              </div>
+          {justLogged ? (
+            <div className="flex items-center gap-2 animate-in zoom-in-75 duration-150">
+              <Check className="w-5 h-5 stroke-[3] text-white" />
               <span className="font-bold tracking-tight text-white">Logged!</span>
-            </div>
-          ) : isSubmitting ? (
-            <div className="flex items-center gap-2">
-              <RefreshCw className="w-4 h-4 animate-spin" />
-              <span>Logging Expense...</span>
             </div>
           ) : (
             <div className="flex items-center gap-2">

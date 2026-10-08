@@ -1,5 +1,5 @@
-import { ExpenseEntry, SyncQueueItem } from '../types';
-import { loadConfig, loadSyncQueue, loadTransactions, saveSyncQueue, saveTransactions } from './storage';
+import { ExpenseEntry, SheetBudget, SyncQueueItem } from '../types';
+import { loadConfig, loadSyncQueue, loadTransactions, saveSyncQueue, saveTransactions, MONTH_NAMES, normalizeMonthName, getCurrentMonthName } from './storage';
 import { sanitizeNote, extractNoteDescription, formatExpenseNote } from './formatNote';
 
 export interface SendResult {
@@ -14,6 +14,7 @@ export interface LiveSheetDataResponse {
   totalSpent: number;
   breakdown: Record<string, number>;
   transactions: ExpenseEntry[];
+  budget?: SheetBudget;
   message?: string;
 }
 
@@ -24,7 +25,7 @@ export type SheetLedgerResponse = LiveSheetDataResponse;
  * Strictly uses:
  * - method: "POST"
  * - headers: { "Content-Type": "text/plain;charset=utf-8" }
- * - JSON.stringify({ month, day, category, amount, note })
+ * - JSON.stringify({ action: "add", month, day, category, amount, note, date, id, timestamp })
  * This bypasses browser CORS preflight checks when communicating with Google Apps Script.
  */
 export async function sendEntryToWebhook(entry: ExpenseEntry, webhookUrl: string): Promise<SendResult> {
@@ -37,10 +38,14 @@ export async function sendEntryToWebhook(entry: ExpenseEntry, webhookUrl: string
   }
 
   // Extract day number or day string from date (e.g., "27" or "2026-09-27")
-  const dayValue = entry.day || (entry.date ? entry.date.split('-')[2] || entry.date : String(new Date().getDate()));
+  const rawDay = entry.day || (entry.date ? entry.date.split('-')[2] : String(new Date().getDate()));
+  const dayValue = parseInt(String(rawDay), 10) || new Date().getDate();
 
-  const payload = {
-    month: entry.month,
+  const monthValue = normalizeMonthName(entry.month) || getCurrentMonthName();
+
+  const payload: Record<string, unknown> = {
+    action: 'add',
+    month: monthValue,
     day: dayValue,
     category: entry.categoryName || entry.category,
     amount: entry.amount,
@@ -50,6 +55,10 @@ export async function sendEntryToWebhook(entry: ExpenseEntry, webhookUrl: string
     timestamp: entry.timestamp,
     date: entry.date,
   };
+
+  if (entry.receiptBase64) {
+    payload.receiptBase64 = entry.receiptBase64;
+  }
 
   try {
     const response = await fetch(webhookUrl.trim(), {
@@ -102,11 +111,13 @@ export async function sendDeleteToWebhook(
     return { success: false, message: 'Sync failed - Sheet was not modified' };
   }
 
-  const dayValue = entry.day || (entry.date ? entry.date.split('-')[2] || entry.date : String(new Date().getDate()));
+  const rawDay = entry.day || (entry.date ? entry.date.split('-')[2] : String(new Date().getDate()));
+  const dayValue = parseInt(String(rawDay), 10) || new Date().getDate();
+
   const monthValue =
     targetMonthOverride && targetMonthOverride !== 'AUTO'
-      ? targetMonthOverride
-      : entry.month || new Date().toLocaleDateString('en-US', { month: 'long' }).toUpperCase();
+      ? normalizeMonthName(targetMonthOverride)
+      : normalizeMonthName(entry.month) || getCurrentMonthName();
 
   const payload = {
     action: 'delete',
@@ -310,9 +321,11 @@ export async function fetchLiveSheetData(
   }
 
   const cleanMonth =
-    !month || month === 'AUTO'
-      ? new Date().toLocaleDateString('en-US', { month: 'long' }).toUpperCase()
-      : month.toUpperCase();
+    month === 'ALL'
+      ? 'ALL'
+      : !month || month === 'AUTO'
+      ? getCurrentMonthName()
+      : normalizeMonthName(month);
 
   const separator = webhookUrl.includes('?') ? '&' : '?';
   const targetUrl = `${webhookUrl.trim()}${separator}month=${encodeURIComponent(cleanMonth)}`;
@@ -330,33 +343,145 @@ export async function fetchLiveSheetData(
     throw new Error(data.message || 'Sheet returned error');
   }
 
+  const currentYear = new Date().getFullYear();
   const rawTxList = Array.isArray(data.transactions) ? data.transactions : [];
-  const formattedTransactions: ExpenseEntry[] = rawTxList.map((tx: any) => ({
-    id: tx.id || `sheet_${cleanMonth}_${tx.day || '01'}_${tx.category}_${Date.now()}_${tx.amount}`,
-    amount: Number(tx.amount) || 0,
-    category: tx.category || 'misc',
-    categoryName: tx.categoryName || 'Miscellaneous',
-    note: formatExpenseNote(tx.note || '', Number(tx.amount) || 0),
-    day: String(tx.day || ''),
-    date: tx.date || '',
-    month: tx.month || cleanMonth,
-    timestamp: typeof tx.timestamp === 'number' ? tx.timestamp : Date.now(),
-    synced: true,
-  }));
+
+  const formattedTransactions: ExpenseEntry[] = rawTxList.map((tx: any, idx: number) => {
+    const rawMonthStr = tx.month || '';
+    let txMonth = normalizeMonthName(rawMonthStr);
+    if (!txMonth) {
+      if (cleanMonth !== 'ALL') {
+        txMonth = cleanMonth;
+      } else if (tx.date && typeof tx.date === 'string' && tx.date.includes('-')) {
+        const mNum = parseInt(tx.date.split('-')[1], 10);
+        if (mNum >= 1 && mNum <= 12) {
+          txMonth = MONTH_NAMES[mNum - 1];
+        }
+      }
+      if (!txMonth) {
+        txMonth = MONTH_NAMES[new Date().getMonth()];
+      }
+    }
+
+    const mIdx = MONTH_NAMES.indexOf(txMonth);
+    const monthIdx = mIdx !== -1 ? mIdx : new Date().getMonth();
+    const dayNum = parseInt(String(tx.day || ''), 10) || (idx % 28) + 1;
+    const isoDay = String(Math.min(31, Math.max(1, dayNum))).padStart(2, '0');
+    const isoMonth = String(monthIdx + 1).padStart(2, '0');
+
+    let dateStr = tx.date;
+    if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      dateStr = `${currentYear}-${isoMonth}-${isoDay}`;
+    }
+
+    // Accurate timestamp representing the day of the transaction
+    let timestamp = typeof tx.timestamp === 'number' && tx.timestamp > 1000000000000 ? tx.timestamp : 0;
+    if (!timestamp) {
+      const now = Date.now();
+      const isCurrentMonth = monthIdx === new Date().getMonth();
+      const todayDate = new Date().getDate();
+      if (isCurrentMonth && dayNum === todayDate) {
+        timestamp = Math.min(now - 60000, new Date(currentYear, monthIdx, dayNum, 12, 0, 0).getTime());
+      } else {
+        timestamp = new Date(currentYear, monthIdx, dayNum, 12, 0, 0).getTime();
+      }
+    }
+
+    return {
+      id: tx.id || `sheet_${txMonth.toLowerCase()}_${isoDay}_${tx.category || 'misc'}_${idx}_${tx.amount}`,
+      amount: Number(tx.amount) || 0,
+      category: tx.category || 'misc',
+      categoryName: tx.categoryName || 'Miscellaneous',
+      note: formatExpenseNote(tx.note || '', Number(tx.amount) || 0),
+      day: String(dayNum),
+      date: dateStr,
+      month: txMonth,
+      timestamp,
+      synced: true,
+    };
+  });
 
   const totalSpent =
     typeof data.totalSpent === 'number'
       ? data.totalSpent
       : formattedTransactions.reduce((acc, t) => acc + t.amount, 0);
 
-  const breakdown = { ...defaultBreakdown, ...(data.breakdown || {}) };
+  const breakdown: Record<string, number> = { ...defaultBreakdown };
+  if (data.breakdown && typeof data.breakdown === 'object' && Object.keys(data.breakdown).length > 0) {
+    Object.assign(breakdown, data.breakdown);
+  } else {
+    formattedTransactions.forEach((t) => {
+      const cat = t.category || 'misc';
+      breakdown[cat] = (breakdown[cat] || 0) + (Number(t.amount) || 0);
+    });
+  }
 
   return {
     status: 'success',
-    month: data.month || cleanMonth,
+    month: data.month || data.activeMonth || cleanMonth,
     totalSpent,
     breakdown,
     transactions: formattedTransactions,
+    budget: data.budget,
+  };
+}
+
+/**
+ * Fetches transactions across multiple months:
+ * 1. Fetches the cleanTargetMonth directly for authoritative totalSpent, breakdown, budget, and transactions.
+ * 2. Fetches multi-month data (via ?month=ALL or adjacent months) to enrich stacked charts.
+ */
+export async function fetchMultiMonthSheetData(
+  webhookUrl: string,
+  targetMonth: string
+): Promise<LiveSheetDataResponse> {
+  const cleanTargetMonth =
+    !targetMonth || targetMonth === 'AUTO'
+      ? getCurrentMonthName()
+      : normalizeMonthName(targetMonth);
+
+  // 1. Fetch the target month directly to guarantee exact sheet totals, breakdown, and budget
+  let targetMonthRes: LiveSheetDataResponse | null = null;
+  try {
+    const res = await fetchLiveSheetData(webhookUrl, cleanTargetMonth);
+    if (res.status === 'success') {
+      targetMonthRes = res;
+    }
+  } catch (err) {
+    console.warn(`Target month fetch for ${cleanTargetMonth} error:`, err);
+  }
+
+  // 2. Fetch ?month=ALL to enrich multi-month historical transactions for stacked bar charts
+  const mergedTxMap = new Map<string, ExpenseEntry>();
+  if (targetMonthRes?.transactions) {
+    targetMonthRes.transactions.forEach((tx) => mergedTxMap.set(tx.id, tx));
+  }
+
+  try {
+    const allRes = await fetchLiveSheetData(webhookUrl, 'ALL');
+    if (allRes.status === 'success' && Array.isArray(allRes.transactions)) {
+      allRes.transactions.forEach((tx) => mergedTxMap.set(tx.id, tx));
+    }
+  } catch {
+    // If ?month=ALL is not supported, target month transactions are still preserved
+  }
+
+  const allMergedTxs = Array.from(mergedTxMap.values());
+
+  if (targetMonthRes) {
+    return {
+      ...targetMonthRes,
+      transactions: allMergedTxs,
+    };
+  }
+
+  // Fallback if target month failed
+  return {
+    status: 'success',
+    month: cleanTargetMonth,
+    totalSpent: 0,
+    breakdown: { food: 0, airtime: 0, transport: 0, misc: 0, electricity: 0, pos: 0 },
+    transactions: allMergedTxs,
   };
 }
 

@@ -16,6 +16,7 @@ import {
   FileSpreadsheet,
   Info,
   Palette,
+  Target,
 } from 'lucide-react';
 import { AppConfig, SyncQueueItem, ThemeAccentId } from '../types';
 import { MONTH_NAMES, getCurrentMonthName } from '../utils/storage';
@@ -23,6 +24,7 @@ import { testWebhookConnection } from '../utils/sync';
 import { THEME_ACCENTS, applyThemeAccent } from '../utils/theme';
 import { triggerLightHaptic, triggerSuccessHaptic, triggerErrorHaptic } from '../utils/haptics';
 import { playSuccessChime } from '../utils/sound';
+import { SAMPLE_APPS_SCRIPT_CODE } from '../utils/appsScriptCode';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface Props {
@@ -53,8 +55,21 @@ export const ConfigScreen: React.FC<Props> = ({
   const [showScriptModal, setShowScriptModal] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [showQueueDetails, setShowQueueDetails] = useState(false);
+  const [dailyBudgetInput, setDailyBudgetInput] = useState<string>(
+    config.dailyBudget && config.dailyBudget > 0 ? String(config.dailyBudget) : ''
+  );
 
   const currentMonthUpper = getCurrentMonthName();
+
+  const handleSaveDailyBudget = (valStr: string) => {
+    setDailyBudgetInput(valStr);
+    const num = parseFloat(valStr.replace(/[^0-9.]/g, ''));
+    if (!isNaN(num) && num > 0) {
+      onUpdateConfig({ dailyBudget: num });
+    } else {
+      onUpdateConfig({ dailyBudget: 0 });
+    }
+  };
 
   const handleSaveWebhook = (url: string) => {
     setWebhookInput(url);
@@ -105,291 +120,7 @@ export const ConfigScreen: React.FC<Props> = ({
     }
   };
 
-  const sampleAppsScriptCode = `/**
- * TALLY ENGINE — BIDIRECTIONAL SYNC
- * - Reads existing sheet rows and notes to populate PWA
- * - Reconstructs formulas and clean notes: • ₦200: note
- */
-
-const CATEGORY_COLS = {
-  "Food": 2, "food": 2,
-  "Airtime": 3, "airtime": 3,
-  "Transportation": 4, "transport": 4, "transportation": 4,
-  "Miscellaneous": 5, "misc": 5, "miscellaneous": 5,
-  "Electricity": 6, "electricity": 6,
-  "POS": 7, "pos": 7
-};
-
-const COL_TO_CATEGORY = {
-  2: { id: "food", name: "Food" },
-  3: { id: "airtime", name: "Airtime" },
-  4: { id: "transport", name: "Transportation" },
-  5: { id: "misc", name: "Miscellaneous" },
-  6: { id: "electricity", name: "Electricity" },
-  7: { id: "pos", name: "POS" }
-};
-
-// -----------------------------------------------------------------
-// GET: Fetch live sheet summary and past entries for the PWA
-// -----------------------------------------------------------------
-function doGet(e) {
-  try {
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const targetMonth = (e && e.parameter && e.parameter.month 
-      ? e.parameter.month 
-      : Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "MMMM")).toUpperCase();
-
-    let sheet = ss.getSheetByName(targetMonth);
-    if (!sheet) {
-      const sheets = ss.getSheets();
-      for (let s of sheets) {
-        if (s.getName().toUpperCase() === targetMonth) { sheet = s; break; }
-      }
-    }
-
-    if (!sheet) {
-      return responseJSON({ status: "error", message: "Sheet not found for month: " + targetMonth });
-    }
-
-    const lastRow = sheet.getLastRow();
-    if (lastRow < 2) {
-      return responseJSON({
-        status: "success",
-        month: targetMonth,
-        totalSpent: 0,
-        breakdown: { food: 0, airtime: 0, transport: 0, misc: 0, electricity: 0, pos: 0 },
-        transactions: []
-      });
-    }
-
-    // Read Col A through H
-    const numRows = lastRow - 1;
-    const dateValues = sheet.getRange(2, 1, numRows, 1).getValues();
-    const dataRange = sheet.getRange(2, 2, numRows, 6); // Cols B to G
-    const formulaValues = dataRange.getFormulas();
-    const rawValues = dataRange.getValues();
-    const noteValues = dataRange.getNotes();
-
-    const breakdown = { food: 0, airtime: 0, transport: 0, misc: 0, electricity: 0, pos: 0 };
-    let totalSpent = 0;
-    const transactions = [];
-
-    for (let r = 0; r < numRows; r++) {
-      const dateStr = String(dateValues[r][0]);
-      const matchDay = dateStr.match(/\\b0*(\\d{1,2})\\b/);
-      const dayNum = matchDay ? matchDay[1] : String(r + 1);
-
-      for (let c = 0; c < 6; c++) {
-        const colIdx = c + 2;
-        const catInfo = COL_TO_CATEGORY[colIdx];
-        const cellFormula = formulaValues[r][c];
-        const cellVal = rawValues[r][c];
-        const cellNote = noteValues[r][c];
-
-        const ledger = parseCleanLedger(cellNote, cellFormula, cellVal);
-
-        ledger.forEach((item, idx) => {
-          breakdown[catInfo.id] += item.amount;
-          totalSpent += item.amount;
-
-          transactions.push({
-            id: \`sheet_\${targetMonth}_\${dayNum}_\${catInfo.id}_\${idx}_\${item.amount}\`,
-            amount: item.amount,
-            category: catInfo.id,
-            categoryName: catInfo.name,
-            note: item.note || "",
-            day: dayNum,
-            date: dateStr,
-            month: targetMonth,
-            timestamp: new Date().getTime() - (31 - parseInt(dayNum, 10)) * 86400000,
-            synced: true
-          });
-        });
-      }
-    }
-
-    return responseJSON({
-      status: "success",
-      month: targetMonth,
-      totalSpent: totalSpent,
-      breakdown: breakdown,
-      transactions: transactions
-    });
-
-  } catch (err) {
-    return responseJSON({ status: "error", message: err.toString() });
-  }
-}
-
-// -----------------------------------------------------------------
-// POST: Handle additions and deletions
-// -----------------------------------------------------------------
-function doPost(e) {
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(30000)) {
-    return responseJSON({ status: "error", message: "Server busy." });
-  }
-
-  try {
-    if (!e || !e.postData || !e.postData.contents) {
-      return responseJSON({ status: "error", message: "No payload" });
-    }
-
-    const data = JSON.parse(e.postData.contents);
-    if (data.action === "ping") {
-      return responseJSON({ status: "success", message: "Connected!" });
-    }
-
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
-
-    const targetMonth = (data.month || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "MMMM")).toUpperCase();
-    let sheet = ss.getSheetByName(targetMonth);
-    if (!sheet) {
-      const sheets = ss.getSheets();
-      for (let s of sheets) {
-        if (s.getName().toUpperCase() === targetMonth) { sheet = s; break; }
-      }
-    }
-    if (!sheet) sheet = autoCreateMonthSheet(ss, targetMonth);
-
-    const targetDay = parseInt(data.day, 10);
-    const lastRow = sheet.getLastRow();
-    const dateRange = sheet.getRange(1, 1, Math.max(lastRow, 1), 1).getValues();
-    let targetRow = -1;
-
-    for (let r = 0; r < dateRange.length; r++) {
-      const match = String(dateRange[r][0]).match(/\\b0*(\\d{1,2})\\b/);
-      if (match && parseInt(match[1], 10) === targetDay) {
-        targetRow = r + 1;
-        break;
-      }
-    }
-
-    if (targetRow === -1) {
-      return responseJSON({ status: "error", message: "Day row not found: " + targetDay });
-    }
-
-    const col = CATEGORY_COLS[data.category];
-    if (!col) return responseJSON({ status: "error", message: "Invalid category: " + data.category });
-
-    const cell = sheet.getRange(targetRow, col);
-    const rawNote = cell.getNote() || "";
-    const rawFormula = cell.getFormula() || "";
-    const rawValue = cell.getValue();
-
-    let ledger = parseCleanLedger(rawNote, rawFormula, rawValue);
-    const action = data.action || "log";
-    const amt = parseFloat(data.amount);
-    const noteText = (data.note || "").trim();
-
-    if (action === "delete") {
-      let removeIndex = -1;
-
-      // 1. Match by amount and note
-      for (let i = ledger.length - 1; i >= 0; i--) {
-        const amtMatch = Math.abs(ledger[i].amount - amt) < 0.01;
-        const noteMatch = !noteText || ledger[i].note.toLowerCase() === noteText.toLowerCase();
-        if (amtMatch && noteMatch) {
-          removeIndex = i;
-          break;
-        }
-      }
-
-      // 2. Fallback by amount alone
-      if (removeIndex === -1) {
-        for (let i = ledger.length - 1; i >= 0; i--) {
-          if (Math.abs(ledger[i].amount - amt) < 0.01) {
-            removeIndex = i;
-            break;
-          }
-        }
-      }
-
-      if (removeIndex === -1) {
-        return responseJSON({ status: "error", message: "Record not found in sheet" });
-      }
-
-      ledger.splice(removeIndex, 1);
-
-    } else {
-      if (isNaN(amt) || amt <= 0) {
-        return responseJSON({ status: "error", message: "Invalid amount" });
-      }
-      ledger.push({ amount: amt, note: noteText });
-    }
-
-    // Deterministic reconstruct
-    if (ledger.length === 0) {
-      cell.clearContent();
-      cell.clearNote();
-    } else {
-      cell.setFormula("=" + ledger.map(item => item.amount).join("+"));
-      const cleanNoteLines = ledger.map(item => {
-        return "• ₦" + item.amount.toLocaleString() + (item.note ? ": " + item.note : "");
-      });
-      cell.setNote(cleanNoteLines.join("\\n"));
-    }
-
-    SpreadsheetApp.flush();
-    return responseJSON({ status: "success", action: action, remaining: ledger.length });
-
-  } catch (err) {
-    return responseJSON({ status: "error", message: err.toString() });
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-function parseCleanLedger(noteText, formula, val) {
-  const items = [];
-
-  if (noteText && noteText.trim()) {
-    const lines = noteText.trim().split("\\n");
-    lines.forEach(line => {
-      // Matches • ₦200: note, • [ID] ₦200: note, or legacy • ₦200
-      const match = line.match(/^•\\s*(?:\\[.*?\\]\\s*)?₦?([0-9,.]+)(?::\\s*(.*))?$/);
-      if (match) {
-        const cleanAmt = parseFloat(match[1].replace(/,/g, ""));
-        if (!isNaN(cleanAmt) && cleanAmt > 0) {
-          items.push({
-            amount: cleanAmt,
-            note: (match[2] || "").trim()
-          });
-        }
-      }
-    });
-  }
-
-  // Fallback to formula or cell value if no note lines exist
-  if (items.length === 0) {
-    if (formula && formula.startsWith("=")) {
-      formula.substring(1).split("+").forEach(p => {
-        const num = parseFloat(p);
-        if (!isNaN(num) && num > 0) items.push({ amount: num, note: "" });
-      });
-    } else if (val && !isNaN(parseFloat(val))) {
-      items.push({ amount: parseFloat(val), note: "" });
-    }
-  }
-
-  return items;
-}
-
-function autoCreateMonthSheet(ss, targetMonth) {
-  const template = ss.getSheets()[0];
-  const newSheet = template.copyTo(ss).setName(targetMonth);
-  const lastRow = newSheet.getLastRow();
-  if (lastRow > 1) {
-    newSheet.getRange(2, 2, lastRow - 1, 6).clearContent().clearNote();
-  }
-  return newSheet;
-}
-
-function responseJSON(payload) {
-  return ContentService.createTextOutput(JSON.stringify(payload))
-    .setMimeType(ContentService.MimeType.JSON);
-}
-`;
+  const sampleAppsScriptCode = SAMPLE_APPS_SCRIPT_CODE;
 
   const handleCopyCode = () => {
     navigator.clipboard.writeText(sampleAppsScriptCode);
@@ -555,7 +286,43 @@ function responseJSON(payload) {
         </div>
       </div>
 
-      {/* 4. Sensory Settings */}
+      {/* 4. Daily Spend Target (Daily Budget) */}
+      <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-4 shadow-lg space-y-3">
+        <div className="flex items-center justify-between">
+          <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+            <Target className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
+            <span>Daily Spend Target</span>
+          </label>
+          <span className="font-mono text-[11px] text-slate-400 font-semibold">
+            {config.dailyBudget && config.dailyBudget > 0
+              ? `₦${config.dailyBudget.toLocaleString()}/day`
+              : 'Disabled'}
+          </span>
+        </div>
+
+        <div className="relative flex items-center">
+          <span
+            className="absolute left-3 text-sm font-bold font-mono"
+            style={{ color: 'var(--accent-color)' }}
+          >
+            ₦
+          </span>
+          <input
+            type="number"
+            inputMode="numeric"
+            value={dailyBudgetInput}
+            onChange={(e) => handleSaveDailyBudget(e.target.value)}
+            placeholder="e.g., 5000 (0 to disable)"
+            className="w-full bg-slate-900/90 border border-slate-700 focus:border-slate-500 rounded-xl pl-8 pr-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition"
+          />
+        </div>
+
+        <p className="text-[11px] text-slate-400 leading-relaxed">
+          Warns on the Log screen when you approach (≥80%) or exceed (≥100%) your daily expenditure target.
+        </p>
+      </div>
+
+      {/* 5. Sensory Settings */}
       <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-4 shadow-lg">
         <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">
           Sensory Feedback
@@ -767,9 +534,16 @@ function responseJSON(payload) {
               </div>
 
               <ol start={4} className="list-decimal list-inside space-y-1.5 text-slate-300">
-                <li>Click <strong>Deploy</strong> → <strong>New deployment</strong>.</li>
-                <li>Type: <strong>Web app</strong>. Execute as: <strong>Me</strong>. Who has access: <strong>Anyone</strong>.</li>
-                <li>Click <strong>Deploy</strong>, copy the Web app URL, and paste it in Tally!</li>
+                <li>
+                  Click <strong>Deploy</strong> → <strong>Manage deployments</strong> (or <strong>New deployment</strong>).
+                </li>
+                <li>
+                  Click the <strong>edit pencil icon</strong> on your active deployment, change <strong>Version</strong> to <strong>New version</strong> (required for new code to take effect).
+                </li>
+                <li>
+                  Ensure Execute as: <strong>Me</strong> and Who has access: <strong>Anyone</strong>.
+                </li>
+                <li>Click <strong>Deploy</strong>, copy the Web app URL, and paste it into Tally!</li>
               </ol>
             </div>
 

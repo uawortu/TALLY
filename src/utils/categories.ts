@@ -103,7 +103,7 @@ export function getCategoryMap(
 export const CATEGORIES = BASE_CATEGORIES;
 export const CATEGORY_MAP = getCategoryMap();
 
-export function detectCategoryFromKeyword(text: string): CategoryId {
+export function detectCategoryFromKeyword(text: string, fallback: CategoryId = 'misc'): CategoryId {
   const lower = text.toLowerCase().trim();
   
   for (const cat of BASE_CATEGORIES) {
@@ -123,5 +123,5 @@ export function detectCategoryFromKeyword(text: string): CategoryId {
     }
   }
 
-  return 'misc';
+  return fallback;
 }

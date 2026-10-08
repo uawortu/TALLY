@@ -1,10 +1,24 @@
 import React, { useState, useMemo } from 'react';
-import { RefreshCw, ExternalLink, Calendar, TrendingUp, Download, ChevronDown, Activity } from 'lucide-react';
-import { ExpenseEntry, CategoryId, SheetTotals } from '../types';
-import { CATEGORIES } from '../utils/categories';
+import {
+  RefreshCw,
+  ExternalLink,
+  Calendar,
+  TrendingUp,
+  Download,
+  ChevronDown,
+  BarChart3,
+  SlidersHorizontal,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  RotateCcw,
+  Check,
+} from 'lucide-react';
+import { ExpenseEntry, CategoryId, SheetTotals, StatsCardId, StatsCardLayoutItem } from '../types';
+import { CATEGORIES, CATEGORY_MAP } from '../utils/categories';
 import { formatNaira } from '../utils/math';
 import { triggerLightHaptic } from '../utils/haptics';
-import { exportTransactionsToCSV } from '../utils/storage';
+import { exportTransactionsToCSV, MONTH_NAMES, normalizeMonthName, getCurrentMonthName } from '../utils/storage';
 import { Recent24hTransactions } from './Recent24hTransactions';
 
 interface Props {
@@ -16,6 +30,7 @@ interface Props {
   deletingId: string | null;
   hapticEnabled: boolean;
   sheetTotals?: SheetTotals | null;
+  onSelectMonth?: (month: string) => void;
 }
 
 const CATEGORY_COLORS: Record<CategoryId, { bg: string; text: string; hex: string }> = {
@@ -27,17 +42,70 @@ const CATEGORY_COLORS: Record<CategoryId, { bg: string; text: string; hex: strin
   pos: { bg: 'bg-rose-500', text: 'text-rose-400', hex: '#f43f5e' },
 };
 
+const STACK_CATEGORIES: CategoryId[] = ['food', 'airtime', 'transport', 'misc', 'electricity', 'pos'];
+
 function normalizeCatId(rawCat: string): CategoryId {
   const lower = (rawCat || '').toLowerCase().trim();
-  if (lower === 'food') return 'food';
-  if (lower === 'airtime') return 'airtime';
-  if (lower === 'transport' || lower === 'transportation') return 'transport';
-  if (lower === 'electricity') return 'electricity';
-  if (lower === 'pos') return 'pos';
+  if (lower === 'food' || lower.includes('food') || lower.includes('groc')) return 'food';
+  if (lower === 'airtime' || lower.includes('airtime') || lower.includes('data')) return 'airtime';
+  if (lower === 'transport' || lower === 'transportation' || lower.includes('transport') || lower.includes('ride') || lower.includes('fuel')) return 'transport';
+  if (lower === 'electricity' || lower.includes('electric') || lower.includes('light') || lower.includes('nepa') || lower.includes('power')) return 'electricity';
+  if (lower === 'pos' || lower.includes('pos') || lower.includes('charge') || lower.includes('atm')) return 'pos';
   return 'misc';
 }
 
-type ScoreTimeframe = 'Day' | 'Week' | 'Month' | 'Quarter' | 'Year';
+function formatCompact(val: number): string {
+  if (val >= 1000000) return `${(val / 1000000).toFixed(1)}m`;
+  if (val >= 1000) return `${Math.round(val / 1000)}k`;
+  return String(Math.round(val));
+}
+
+type ScoreTimeframe = 'Week' | 'Month' | 'Quarter' | 'Year';
+
+const DEFAULT_CARDS: StatsCardLayoutItem[] = [
+  { id: 'totalSpend', visible: true },
+  { id: 'scoreChart', visible: true },
+  { id: 'categoryBreakdown', visible: true },
+  { id: 'recentFeed', visible: true },
+];
+
+const CARD_LABELS: Record<StatsCardId, { title: string; subtitle: string; icon: string }> = {
+  totalSpend: {
+    title: 'Total Spend Card',
+    subtitle: 'Hero monthly spend summary',
+    icon: '💳',
+  },
+  scoreChart: {
+    title: 'Stacked Expense Bar Chart',
+    subtitle: 'Category-segmented daily expenditure',
+    icon: '📊',
+  },
+  categoryBreakdown: {
+    title: 'Category Breakdown',
+    subtitle: 'Progress bar & category allocations',
+    icon: '📈',
+  },
+  recentFeed: {
+    title: 'Recent Transactions Feed',
+    subtitle: 'Past 24 hours transactions',
+    icon: '🕒',
+  },
+};
+
+interface BarSegment {
+  category: CategoryId;
+  amount: number;
+  color: string;
+}
+
+interface BarData {
+  id: string;
+  label: string;
+  fullDate: string;
+  total: number;
+  breakdown: Record<CategoryId, number>;
+  segments: BarSegment[];
+}
 
 export const StatsScreen: React.FC<Props> = ({
   transactions,
@@ -48,29 +116,85 @@ export const StatsScreen: React.FC<Props> = ({
   deletingId,
   hapticEnabled,
   sheetTotals,
+  onSelectMonth,
 }) => {
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [scoreTimeframe, setScoreTimeframe] = useState<ScoreTimeframe>('Month');
+  const [scoreTimeframe, setScoreTimeframe] = useState<ScoreTimeframe>('Week');
+  const [isEditingLayout, setIsEditingLayout] = useState(false);
+  const [selectedBarIdx, setSelectedBarIdx] = useState<number | null>(null);
+
+  // Load customizable dashboard layout from localStorage
+  const [layout, setLayout] = useState<StatsCardLayoutItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('nairatrack_stats_layout');
+      if (!raw) return DEFAULT_CARDS;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const existing = new Set(parsed.map((p: StatsCardLayoutItem) => p.id));
+        const result = [...parsed];
+        DEFAULT_CARDS.forEach((def) => {
+          if (!existing.has(def.id)) {
+            result.push(def);
+          }
+        });
+        return result;
+      }
+      return DEFAULT_CARDS;
+    } catch {
+      return DEFAULT_CARDS;
+    }
+  });
 
   const activeCategories = CATEGORIES;
 
   // Compute stats for target month
   const activeMonthName =
-    targetMonth === 'AUTO'
-      ? new Date().toLocaleDateString('en-US', { month: 'long' }).toUpperCase()
-      : targetMonth.toUpperCase();
+    !targetMonth || targetMonth === 'AUTO'
+      ? getCurrentMonthName()
+      : normalizeMonthName(targetMonth);
+
+  const getTxMonth = (t: ExpenseEntry): string => {
+    if (t.month) {
+      const norm = normalizeMonthName(t.month);
+      if (norm) return norm;
+    }
+    if (t.date && typeof t.date === 'string' && t.date.includes('-')) {
+      const parts = t.date.split('-');
+      const mNum = parseInt(parts[1], 10);
+      if (mNum >= 1 && mNum <= 12) {
+        return MONTH_NAMES[mNum - 1];
+      }
+    }
+    if (t.timestamp) {
+      const d = new Date(t.timestamp);
+      if (!isNaN(d.getTime())) {
+        return MONTH_NAMES[d.getMonth()];
+      }
+    }
+    return '';
+  };
 
   // Filter transactions matching active month
   const monthTransactions = transactions.filter((t) => {
-    if (!t.month) return true;
-    return t.month.toUpperCase() === activeMonthName;
+    return getTxMonth(t) === activeMonthName;
   });
 
-  // Requirement 1: Read accurate Row 2 totals directly from sheetTotals if available!
-  const hasSheetTotals = Boolean(sheetTotals && typeof sheetTotals.totalSpent === 'number');
-  const totalSpent = hasSheetTotals
+  // Read Row 2 totals directly from sheetTotals if available for this specific month
+  const hasSheetTotals = Boolean(
+    sheetTotals &&
+    typeof sheetTotals.totalSpent === 'number' &&
+    sheetTotals.month &&
+    normalizeMonthName(sheetTotals.month) === activeMonthName
+  );
+
+  const localTransactionsTotal = monthTransactions.reduce(
+    (acc, curr) => acc + (Number(curr.amount) || 0),
+    0
+  );
+
+  const totalSpent = hasSheetTotals && sheetTotals!.totalSpent > 0
     ? sheetTotals!.totalSpent
-    : monthTransactions.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+    : localTransactionsTotal;
 
   // Group by category, ensuring normalization matches fetched sheet keys directly
   const categoryTotals: Record<CategoryId, { total: number; count: number }> = {
@@ -82,7 +206,9 @@ export const StatsScreen: React.FC<Props> = ({
     pos: { total: 0, count: 0 },
   };
 
-  if (hasSheetTotals && sheetTotals?.breakdown) {
+  const hasValidSheetBreakdown = hasSheetTotals && sheetTotals?.breakdown && Object.values(sheetTotals.breakdown).some((v) => Number(v) > 0);
+
+  if (hasValidSheetBreakdown && sheetTotals?.breakdown) {
     Object.entries(sheetTotals.breakdown).forEach(([key, val]) => {
       const catId = normalizeCatId(key);
       if (categoryTotals[catId]) {
@@ -105,166 +231,222 @@ export const StatsScreen: React.FC<Props> = ({
     });
   }
 
-  // Requirement 3: Loop Habit Tracker "Score" Chart calculation
-  const scoreData = useMemo(() => {
+  // 1. Compute Stacked Bar Chart data based on selected Timeframe
+  const chartBars: BarData[] = useMemo(() => {
     const now = new Date();
-    const currentDay = now.getDate();
-    const daysInMonth = 30;
-    const elapsedDays = Math.max(1, Math.min(currentDay, daysInMonth));
-    const dailyBenchmark = totalSpent > 0 ? totalSpent / elapsedDays : 2500;
+    const currentYear = now.getFullYear();
+    const currentMonthIdx = now.getMonth();
 
-    interface Point {
-      label: string;
-      spend: number;
-      score: number;
-    }
+    const getTxCat = (t: ExpenseEntry): CategoryId => normalizeCatId(t.category);
 
-    let points: Point[] = [];
+    if (scoreTimeframe === 'Week') {
+      // Past 7 days up to today
+      const days: BarData[] = [];
+      for (let i = 6; i >= 0; i--) {
+        const d = new Date();
+        d.setDate(now.getDate() - i);
+        const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        const dayNum = String(d.getDate()).padStart(2, '0');
+        const dayName = i === 0 ? 'Today' : d.toLocaleDateString('en-US', { weekday: 'short' });
+        const fullDate = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 
-    if (scoreTimeframe === 'Day') {
-      const segments = ['12 AM', '5 AM', '9 AM', '1 PM', '5 PM', '9 PM', 'Now'];
-      const sliceBenchmark = dailyBenchmark / 6;
-      let prevScore = 96;
-      points = segments.map((seg, idx) => {
-        const isCurrent = idx === segments.length - 1;
-        const segmentSpend = isCurrent
-          ? monthTransactions
-              .filter((t) => Number(t.day) === currentDay || t.day === String(currentDay))
-              .reduce((s, t) => s + (Number(t.amount) || 0), 0) / 4
-          : (dailyBenchmark / 7) * (0.8 + 0.3 * Math.sin(idx * 1.4));
-
-        const ratio = segmentSpend / (sliceBenchmark || 1);
-        const rawScore = ratio <= 1.0 ? 100 : Math.max(25, Math.round(100 - (ratio - 1.0) * 45));
-        const smoothScore = Math.round(prevScore * 0.65 + rawScore * 0.35);
-        prevScore = smoothScore;
-        return { label: seg, spend: Math.round(segmentSpend), score: Math.min(100, Math.max(20, smoothScore)) };
-      });
-    } else if (scoreTimeframe === 'Week') {
-      const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Today'];
-      let prevScore = 94;
-      points = dayNames.map((dName, idx) => {
-        const targetDay = currentDay - (6 - idx);
-        const daySpend = monthTransactions
-          .filter((t) => Number(t.day) === targetDay || t.day === String(targetDay))
-          .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-
-        const activeSpend = targetDay > 0 ? daySpend : Math.round(dailyBenchmark * 0.85);
-        const ratio = activeSpend / (dailyBenchmark || 1);
-        const rawScore = ratio <= 1.0 ? 100 : Math.max(25, Math.round(100 - (ratio - 1.0) * 42));
-        const smoothScore = Math.round(prevScore * 0.6 + rawScore * 0.4);
-        prevScore = smoothScore;
-        return { label: dName, spend: activeSpend, score: Math.min(100, Math.max(20, smoothScore)) };
-      });
-    } else if (scoreTimeframe === 'Month') {
-      const steps = 8;
-      let prevScore = 98;
-      points = Array.from({ length: steps }).map((_, idx) => {
-        const dayMark = Math.max(1, Math.round((idx + 1) * (elapsedDays / steps)));
-        const daySpend = monthTransactions
-          .filter((t) => Number(t.day) === dayMark || t.day === String(dayMark))
-          .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-
-        const effectiveSpend =
-          daySpend > 0 ? daySpend : Math.round(dailyBenchmark * (0.85 + 0.25 * Math.sin(idx * 1.1)));
-        const ratio = effectiveSpend / (dailyBenchmark || 1);
-        const rawScore = ratio <= 1.0 ? 100 : Math.max(25, Math.round(100 - (ratio - 1.0) * 40));
-        const smoothScore = Math.round(prevScore * 0.7 + rawScore * 0.3);
-        prevScore = smoothScore;
-        return {
-          label: idx === steps - 1 ? 'Today' : `D${dayMark}`,
-          spend: effectiveSpend,
-          score: Math.min(100, Math.max(20, smoothScore)),
+        const breakdown: Record<CategoryId, number> = {
+          food: 0, airtime: 0, transport: 0, misc: 0, electricity: 0, pos: 0,
         };
-      });
-    } else if (scoreTimeframe === 'Quarter') {
-      const qLabels = ['W1-2', 'W3-4', 'W5-6', 'W7-8', 'W9-10', 'Current'];
-      let prevScore = 91;
-      points = qLabels.map((lbl, idx) => {
-        const pseudoRatio = 0.85 + 0.25 * Math.cos(idx * 1.3);
-        const rawScore = pseudoRatio <= 1.0 ? 100 : Math.max(30, Math.round(100 - (pseudoRatio - 1.0) * 45));
-        const smoothScore = Math.round(prevScore * 0.7 + rawScore * 0.3);
-        prevScore = smoothScore;
-        return { label: lbl, spend: Math.round(dailyBenchmark * 14 * pseudoRatio), score: smoothScore };
-      });
-    } else {
-      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      const activeMonthIdx = now.getMonth();
-      let prevScore = 95;
-      points = months.slice(0, activeMonthIdx + 1).map((mName, idx) => {
-        const isCurrent = idx === activeMonthIdx;
-        const pseudoSpend = isCurrent ? totalSpent : dailyBenchmark * 30 * (0.85 + 0.25 * Math.sin(idx));
-        const expectedMonthly = dailyBenchmark * 30;
-        const ratio = pseudoSpend / (expectedMonthly || 1);
-        const rawScore = ratio <= 1.0 ? 100 : Math.max(20, Math.round(100 - (ratio - 1.0) * 35));
-        const smoothScore = Math.round(prevScore * 0.65 + rawScore * 0.35);
-        prevScore = smoothScore;
-        return { label: mName, spend: Math.round(pseudoSpend), score: smoothScore };
-      });
-    }
 
-    // Chart dimensions
-    const width = 400;
-    const height = 150;
-    const paddingLeft = 38;
-    const paddingRight = 18;
-    const paddingTop = 16;
-    const paddingBottom = 26;
+        transactions.forEach((t) => {
+          const matchesIso = t.date === iso;
+          const matchesDay = (String(t.day) === dayNum || Number(t.day) === d.getDate()) &&
+            (!t.month || t.month.toUpperCase() === d.toLocaleDateString('en-US', { month: 'long' }).toUpperCase());
+          if (matchesIso || matchesDay) {
+            const cat = getTxCat(t);
+            breakdown[cat] = (breakdown[cat] || 0) + (Number(t.amount) || 0);
+          }
+        });
 
-    const plotWidth = width - paddingLeft - paddingRight;
-    const plotHeight = height - paddingTop - paddingBottom;
+        const total = Object.values(breakdown).reduce((s, a) => s + a, 0);
+        const segments: BarSegment[] = STACK_CATEGORIES
+          .filter((cat) => breakdown[cat] > 0)
+          .map((cat) => ({
+            category: cat,
+            amount: breakdown[cat],
+            color: CATEGORY_COLORS[cat]?.hex || '#10b981',
+          }));
 
-    const coords = points.map((p, i) => {
-      const x = paddingLeft + (i / Math.max(1, points.length - 1)) * plotWidth;
-      const y = paddingTop + (1 - p.score / 100) * plotHeight;
-      return { x, y, ...p };
-    });
-
-    // Generate smooth bezier spline path (Catmull-Rom to Cubic Bezier)
-    let splinePath = '';
-    if (coords.length > 0) {
-      splinePath = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
-      for (let i = 0; i < coords.length - 1; i++) {
-        const p0 = coords[i === 0 ? 0 : i - 1];
-        const p1 = coords[i];
-        const p2 = coords[i + 1];
-        const p3 = coords[i + 2 < coords.length ? i + 2 : i + 1];
-
-        const cp1x = p1.x + (p2.x - p0.x) / 6;
-        const cp1y = p1.y + (p2.y - p0.y) / 6;
-        const cp2x = p2.x - (p3.x - p1.x) / 6;
-        const cp2y = p2.y - (p3.y - p1.y) / 6;
-
-        splinePath += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+        days.push({
+          id: iso,
+          label: dayName,
+          fullDate,
+          total,
+          breakdown,
+          segments,
+        });
       }
+      return days;
+    } else if (scoreTimeframe === 'Month') {
+      let targetMonthIdx = currentMonthIdx;
+      MONTH_NAMES.forEach((m, idx) => {
+        if (m === activeMonthName) targetMonthIdx = idx;
+      });
+      const daysInMonth = new Date(currentYear, targetMonthIdx + 1, 0).getDate();
+      const days: BarData[] = [];
+
+      for (let day = 1; day <= daysInMonth; day++) {
+        const dayStr = String(day).padStart(2, '0');
+        const isoMonth = String(targetMonthIdx + 1).padStart(2, '0');
+        const iso = `${currentYear}-${isoMonth}-${dayStr}`;
+        const dObj = new Date(currentYear, targetMonthIdx, day);
+        const fullDate = dObj.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+        const targetMonthUpper = MONTH_NAMES[targetMonthIdx];
+
+        const breakdown: Record<CategoryId, number> = {
+          food: 0, airtime: 0, transport: 0, misc: 0, electricity: 0, pos: 0,
+        };
+
+        // Iterate through ALL transactions rather than monthTransactions
+        transactions.forEach((t) => {
+          const isSameMonth = getTxMonth(t) === targetMonthUpper;
+          const matchesDay = (t.date === iso || Number(t.day) === day || String(t.day) === dayStr) && isSameMonth;
+          if (matchesDay) {
+            const cat = getTxCat(t);
+            breakdown[cat] = (breakdown[cat] || 0) + (Number(t.amount) || 0);
+          }
+        });
+
+        const total = Object.values(breakdown).reduce((s, a) => s + a, 0);
+        const segments: BarSegment[] = STACK_CATEGORIES
+          .filter((cat) => breakdown[cat] > 0)
+          .map((cat) => ({
+            category: cat,
+            amount: breakdown[cat],
+            color: CATEGORY_COLORS[cat]?.hex || '#10b981',
+          }));
+
+        days.push({
+          id: `day_${day}`,
+          label: day % 5 === 0 || day === 1 || day === daysInMonth ? String(day) : '',
+          fullDate,
+          total,
+          breakdown,
+          segments,
+        });
+      }
+      return days;
+    } else if (scoreTimeframe === 'Quarter') {
+      // 8 weekly bars over the quarter
+      const weeks: BarData[] = [];
+      for (let w = 7; w >= 0; w--) {
+        const startD = new Date();
+        startD.setDate(now.getDate() - w * 7 - 6);
+        const endD = new Date();
+        endD.setDate(now.getDate() - w * 7);
+
+        const startIso = `${startD.getFullYear()}-${String(startD.getMonth() + 1).padStart(2, '0')}-${String(startD.getDate()).padStart(2, '0')}`;
+        const endIso = `${endD.getFullYear()}-${String(endD.getMonth() + 1).padStart(2, '0')}-${String(endD.getDate()).padStart(2, '0')}`;
+
+        const label = w === 0 ? 'This Wk' : `W-${w}`;
+        const fullDate = `${startD.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} – ${endD.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+
+        const breakdown: Record<CategoryId, number> = {
+          food: 0, airtime: 0, transport: 0, misc: 0, electricity: 0, pos: 0,
+        };
+
+        const startTime = new Date(startD).setHours(0, 0, 0, 0);
+        const endTime = new Date(endD).setHours(23, 59, 59, 999);
+
+        transactions.forEach((t) => {
+          let tTime = t.timestamp;
+          if ((!tTime || tTime <= 0) && t.date) {
+            tTime = new Date(t.date).getTime();
+          }
+          const matchesIso = t.date && t.date >= startIso && t.date <= endIso;
+          const matchesTime = tTime && tTime >= startTime && tTime <= endTime;
+          if (matchesIso || matchesTime) {
+            const cat = getTxCat(t);
+            breakdown[cat] = (breakdown[cat] || 0) + (Number(t.amount) || 0);
+          }
+        });
+
+        const total = Object.values(breakdown).reduce((s, a) => s + a, 0);
+        const segments: BarSegment[] = STACK_CATEGORIES
+          .filter((cat) => breakdown[cat] > 0)
+          .map((cat) => ({
+            category: cat,
+            amount: breakdown[cat],
+            color: CATEGORY_COLORS[cat]?.hex || '#10b981',
+          }));
+
+        weeks.push({
+          id: `week_${w}`,
+          label,
+          fullDate,
+          total,
+          breakdown,
+          segments,
+        });
+      }
+      return weeks;
+    } else {
+      // 'Year': 12 monthly bars
+      const months: BarData[] = [];
+      const shortNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+      for (let m = 0; m < 12; m++) {
+        const mName = MONTH_NAMES[m];
+        const shortName = shortNames[m];
+        const fullDate = `${mName} ${currentYear}`;
+
+        const breakdown: Record<CategoryId, number> = {
+          food: 0, airtime: 0, transport: 0, misc: 0, electricity: 0, pos: 0,
+        };
+
+        transactions.forEach((t) => {
+          const isMonthMatch = getTxMonth(t) === mName;
+          if (isMonthMatch) {
+            const cat = getTxCat(t);
+            breakdown[cat] = (breakdown[cat] || 0) + (Number(t.amount) || 0);
+          }
+        });
+
+        if (hasSheetTotals && mName === activeMonthName && sheetTotals?.breakdown) {
+          Object.entries(sheetTotals.breakdown).forEach(([k, v]) => {
+            const cat = normalizeCatId(k);
+            if (breakdown[cat] !== undefined) {
+              breakdown[cat] = Number(v) || breakdown[cat];
+            }
+          });
+        }
+
+        const total = Object.values(breakdown).reduce((s, a) => s + a, 0);
+        const segments: BarSegment[] = STACK_CATEGORIES
+          .filter((cat) => breakdown[cat] > 0)
+          .map((cat) => ({
+            category: cat,
+            amount: breakdown[cat],
+            color: CATEGORY_COLORS[cat]?.hex || '#10b981',
+          }));
+
+        months.push({
+          id: `month_${m}`,
+          label: shortName,
+          fullDate,
+          total,
+          breakdown,
+          segments,
+        });
+      }
+      return months;
     }
+  }, [scoreTimeframe, transactions, monthTransactions, activeMonthName, hasSheetTotals, sheetTotals]);
 
-    const baselineY = paddingTop + plotHeight;
-    const areaPath =
-      coords.length > 0
-        ? `${splinePath} L ${coords[coords.length - 1].x.toFixed(1)} ${baselineY} L ${coords[0].x.toFixed(1)} ${baselineY} Z`
-        : '';
-
-    const currentPoint = coords[coords.length - 1] || {
-      x: width - paddingRight,
-      y: paddingTop,
-      score: 100,
-      label: 'Now',
-    };
-
-    return {
-      points: coords,
-      splinePath,
-      areaPath,
-      currentPoint,
-      width,
-      height,
-      paddingLeft,
-      paddingRight,
-      plotWidth,
-      paddingTop,
-      plotHeight,
-    };
-  }, [monthTransactions, totalSpent, scoreTimeframe]);
+  // Selected bar for popover inspection (default to last bar or user-selected)
+  const activeSelectedBar = useMemo(() => {
+    if (chartBars.length === 0) return null;
+    if (selectedBarIdx !== null && selectedBarIdx >= 0 && selectedBarIdx < chartBars.length) {
+      return chartBars[selectedBarIdx];
+    }
+    return chartBars[chartBars.length - 1];
+  }, [chartBars, selectedBarIdx]);
 
   const handleRefresh = async () => {
     triggerLightHaptic(hapticEnabled);
@@ -281,59 +463,399 @@ export const StatsScreen: React.FC<Props> = ({
     exportTransactionsToCSV(transactions);
   };
 
-  return (
-    <div className="w-full max-w-md mx-auto px-4 pb-28 pt-2 space-y-4">
-      {/* 1. Header with Month & Refresh */}
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="flex items-center gap-1.5 text-xs text-slate-400 font-semibold uppercase tracking-wider">
-            <Calendar className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
-            <span>Target Month</span>
+  // Reordering & Visibility handlers for customizable dashboard
+  const handleMoveCard = (index: number, direction: 'up' | 'down') => {
+    triggerLightHaptic(hapticEnabled);
+    const targetIndex = direction === 'up' ? index - 1 : index + 1;
+    if (targetIndex < 0 || targetIndex >= layout.length) return;
+    const newLayout = [...layout];
+    const temp = newLayout[index];
+    newLayout[index] = newLayout[targetIndex];
+    newLayout[targetIndex] = temp;
+    setLayout(newLayout);
+    try {
+      localStorage.setItem('nairatrack_stats_layout', JSON.stringify(newLayout));
+    } catch {}
+  };
+
+  const handleToggleCardVisibility = (id: StatsCardId) => {
+    triggerLightHaptic(hapticEnabled);
+    const newLayout = layout.map((c) => (c.id === id ? { ...c, visible: !c.visible } : c));
+    setLayout(newLayout);
+    try {
+      localStorage.setItem('nairatrack_stats_layout', JSON.stringify(newLayout));
+    } catch {}
+  };
+
+  const handleResetLayout = () => {
+    triggerLightHaptic(hapticEnabled);
+    setLayout(DEFAULT_CARDS);
+    try {
+      localStorage.setItem('nairatrack_stats_layout', JSON.stringify(DEFAULT_CARDS));
+    } catch {}
+  };
+
+  const handleShowAllCards = () => {
+    triggerLightHaptic(hapticEnabled);
+    const newLayout = layout.map((c) => ({ ...c, visible: true }));
+    setLayout(newLayout);
+    try {
+      localStorage.setItem('nairatrack_stats_layout', JSON.stringify(newLayout));
+    } catch {}
+  };
+
+  // 1. Total Spend Card Renderer
+  const renderTotalSpendCard = () => (
+    <div key="totalSpend" className="rounded-2xl bg-gradient-to-br from-[#1e293b] to-slate-900 border border-slate-700/80 p-5 shadow-xl relative overflow-hidden">
+      <div
+        className="absolute -right-6 -bottom-6 w-32 h-32 rounded-full blur-3xl opacity-20 pointer-events-none"
+        style={{ backgroundColor: 'var(--accent-color)' }}
+      />
+
+      <div className="flex items-center justify-between text-xs text-slate-400 font-medium mb-1">
+        <span className="flex items-center gap-1.5">
+          <TrendingUp className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
+          Total Monthly Spend
+        </span>
+
+        {/* Month Selector Dropdown */}
+        <div className="relative flex items-center">
+          <select
+            value={targetMonth}
+            onChange={(e) => {
+              triggerLightHaptic(hapticEnabled);
+              if (onSelectMonth) onSelectMonth(e.target.value);
+            }}
+            className="bg-slate-900 border border-slate-700/90 hover:border-slate-500 text-slate-200 text-[11px] font-semibold rounded-lg px-2 py-0.5 pr-6 appearance-none cursor-pointer focus:outline-none focus:border-cyan-500 transition shadow-sm"
+          >
+            <option value="AUTO">Current ({MONTH_NAMES[new Date().getMonth()]})</option>
+            {MONTH_NAMES.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="w-3 h-3 text-slate-400 absolute right-1.5 pointer-events-none" />
+        </div>
+      </div>
+
+      <div className="text-3xl font-extrabold text-white font-mono tracking-tight my-1">
+        ₦{formatNaira(totalSpent)}
+      </div>
+
+      {sheetTotals?.budget && sheetTotals.budget.total > 0 && (
+        <div className="flex items-center justify-between text-xs py-1 px-2.5 rounded-lg bg-slate-900/80 border border-slate-700/60 my-2">
+          <div className="flex items-center gap-1.5 text-slate-300">
+            <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Target Budget</span>
+            <span className="font-mono font-bold text-white">₦{formatNaira(sheetTotals.budget.total)}</span>
           </div>
-          <h2 className="text-xl font-bold text-white tracking-tight">{activeMonthName}</h2>
+          <div className="text-right font-mono text-[11px]">
+            {sheetTotals.budget.total >= totalSpent ? (
+              <span className="text-emerald-400 font-semibold">
+                ₦{formatNaira(sheetTotals.budget.total - totalSpent)} left
+              </span>
+            ) : (
+              <span className="text-rose-400 font-semibold">
+                ₦{formatNaira(totalSpent - sheetTotals.budget.total)} over
+              </span>
+            )}
+          </div>
         </div>
+      )}
 
-        <button
-          type="button"
-          onClick={handleRefresh}
-          disabled={isRefreshing}
-          className="p-2.5 rounded-xl bg-[#1e293b] hover:bg-slate-700 active:scale-95 border border-slate-700 text-slate-300 transition flex items-center gap-1.5 text-xs font-semibold shadow-sm cursor-pointer"
-        >
-          <RefreshCw
-            className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
-            style={{ color: 'var(--accent-color)' }}
-          />
-          <span>{isRefreshing ? 'Syncing...' : 'Refresh'}</span>
-        </button>
+      <div className="flex items-center justify-between text-[11px] text-slate-400">
+        <span>
+          Showing totals for <strong className="text-slate-200">{activeMonthName}</strong>
+        </span>
+        <span className="font-mono">
+          {hasSheetTotals ? 'Live Sheet synced' : `${monthTransactions.length} entries`}
+        </span>
       </div>
+    </div>
+  );
 
-      {/* 2. Hero Spend Card */}
-      <div className="rounded-2xl bg-gradient-to-br from-[#1e293b] to-slate-900 border border-slate-700/80 p-5 shadow-xl relative overflow-hidden">
-        <div
-          className="absolute -right-6 -bottom-6 w-32 h-32 rounded-full blur-3xl opacity-20 pointer-events-none"
-          style={{ backgroundColor: 'var(--accent-color)' }}
-        />
+  // 2. STACKED DAILY EXPENSE BAR CHART RENDERER (Replacing Score Line Chart)
+  const renderStackedBarChartCard = () => {
+    // Determine maximum total for scaling
+    const maxVal = Math.max(...chartBars.map((b) => b.total), 0);
+    // Round to comfortable ceiling
+    const niceMax = maxVal > 0 ? Math.max(5000, Math.ceil((maxVal * 1.15) / 1000) * 1000) : 5000;
 
-        <div className="flex items-center justify-between text-xs text-slate-400 font-medium mb-1">
-          <span className="flex items-center gap-1.5">
-            <TrendingUp className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
-            Total Monthly Spend
-          </span>
-          <span className="font-mono text-[11px] text-slate-400">
-            {hasSheetTotals ? 'Live Sheet Row 2' : `${monthTransactions.length} entries`}
-          </span>
+    // SVG Layout Dimensions
+    const svgWidth = 420;
+    const svgHeight = 175;
+    const paddingLeft = 44;
+    const paddingRight = 14;
+    const paddingTop = 16;
+    const paddingBottom = 26;
+
+    const plotWidth = svgWidth - paddingLeft - paddingRight;
+    const plotHeight = svgHeight - paddingTop - paddingBottom;
+    const baselineY = paddingTop + plotHeight;
+
+    const count = chartBars.length;
+    // Compute bar dimensions
+    const gap = count > 20 ? 3 : count > 10 ? 6 : 14;
+    const totalGap = gap * (count - 1);
+    const barWidth = Math.max(4, Math.min(32, (plotWidth - totalGap) / count));
+    const effectivePlotWidth = count * barWidth + totalGap;
+    const startX = paddingLeft + (plotWidth - effectivePlotWidth) / 2;
+
+    // Gridline levels (4 ticks: niceMax, 66%, 33%, 0)
+    const gridTicks = [niceMax, niceMax * 0.66, niceMax * 0.33, 0];
+
+    return (
+      <div key="scoreChart" className="p-4 rounded-2xl bg-[#1e293b] border border-slate-700/80 shadow-md space-y-3 relative overflow-hidden">
+        {/* Glow ambient background */}
+        <div className="absolute top-0 right-0 w-36 h-36 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
+
+        {/* Card Header with Timeframe Dropdown */}
+        <div className="flex items-center justify-between relative z-10">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-cyan-400 uppercase tracking-widest flex items-center gap-1.5">
+              <BarChart3 className="w-3.5 h-3.5 text-cyan-400" />
+              Expense Distribution
+            </span>
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/80 text-cyan-300 border border-cyan-500/30">
+              Stacked
+            </span>
+          </div>
+
+          {/* Timeframe Dropdown */}
+          <div className="relative">
+            <select
+              value={scoreTimeframe}
+              onChange={(e) => {
+                triggerLightHaptic(hapticEnabled);
+                setScoreTimeframe(e.target.value as ScoreTimeframe);
+                setSelectedBarIdx(null);
+              }}
+              className="bg-slate-900 border border-slate-700/90 text-slate-200 text-xs rounded-xl px-2.5 py-1.5 pr-7 font-medium appearance-none focus:outline-none focus:border-cyan-500 cursor-pointer shadow-sm hover:border-slate-600 transition"
+            >
+              <option value="Week">Week</option>
+              <option value="Month">Month (Daily)</option>
+              <option value="Quarter">Quarter (Weekly)</option>
+              <option value="Year">Year (Monthly)</option>
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-2.5 pointer-events-none" />
+          </div>
         </div>
 
-        <div className="text-3xl font-extrabold text-white font-mono tracking-tight my-1">
-          ₦{formatNaira(totalSpent)}
+        {/* Minimalist Dark SVG Stacked Bar Chart Area */}
+        <div className="w-full bg-[#131b2e]/90 rounded-xl p-2.5 border border-slate-800/80 relative">
+          <svg
+            viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+            className="w-full h-auto overflow-visible select-none"
+          >
+            {/* Horizontal Gridlines labeled with formatted Naira */}
+            {gridTicks.map((tick, i) => {
+              const y = paddingTop + (1 - tick / niceMax) * plotHeight;
+              return (
+                <g key={i}>
+                  <line
+                    x1={paddingLeft - 4}
+                    y1={y}
+                    x2={svgWidth - paddingRight}
+                    y2={y}
+                    stroke="#334155"
+                    strokeWidth="1"
+                    strokeDasharray="3 3"
+                    opacity="0.5"
+                  />
+                  <text
+                    x={paddingLeft - 8}
+                    y={y + 3.5}
+                    textAnchor="end"
+                    fill="#64748b"
+                    fontSize="9"
+                    fontFamily="ui-monospace, monospace"
+                    fontWeight="600"
+                  >
+                    ₦{formatCompact(tick)}
+                  </text>
+                </g>
+              );
+            })}
+
+            {/* Bars */}
+            {chartBars.map((bar, idx) => {
+              const barX = startX + idx * (barWidth + gap);
+              const isSelected = activeSelectedBar?.id === bar.id;
+
+              // Stack segments from baseline upwards
+              let currentBottomY = baselineY;
+              const renderedSegments = bar.segments.map((seg, sIdx) => {
+                const segHeight = Math.max(1.5, (seg.amount / niceMax) * plotHeight);
+                const segY = currentBottomY - segHeight;
+                currentBottomY -= segHeight;
+                const isTopSegment = sIdx === bar.segments.length - 1;
+
+                return (
+                  <rect
+                    key={seg.category}
+                    x={barX}
+                    y={segY}
+                    width={barWidth}
+                    height={segHeight}
+                    fill={seg.color}
+                    rx={isTopSegment ? 2.5 : 0}
+                    className="transition-all duration-300 pointer-events-none"
+                  />
+                );
+              });
+
+              return (
+                <g key={bar.id}>
+                  {/* Active Selection Glow Column / Backdrop */}
+                  {isSelected && (
+                    <rect
+                      x={barX - 2.5}
+                      y={paddingTop}
+                      width={barWidth + 5}
+                      height={plotHeight + 2}
+                      fill="#06b6d4"
+                      fillOpacity="0.12"
+                      rx="4"
+                      className="animate-pulse"
+                    />
+                  )}
+
+                  {/* If bar has no spending: tiny baseline indicator capsule */}
+                  {bar.total === 0 ? (
+                    <rect
+                      x={barX}
+                      y={baselineY - 2}
+                      width={barWidth}
+                      height={2}
+                      fill="#334155"
+                      rx="1"
+                      className="pointer-events-none"
+                    />
+                  ) : (
+                    renderedSegments
+                  )}
+
+                  {/* Active Top Highlight Indicator */}
+                  {isSelected && (
+                    <circle
+                      cx={barX + barWidth / 2}
+                      cy={Math.max(paddingTop + 4, currentBottomY - 4)}
+                      r="2.5"
+                      fill="#00f59b"
+                      stroke="#ffffff"
+                      strokeWidth="1"
+                    />
+                  )}
+
+                  {/* X-Axis Tick Label */}
+                  {bar.label && (
+                    <text
+                      x={barX + barWidth / 2}
+                      y={svgHeight - 8}
+                      textAnchor="middle"
+                      fill={isSelected ? '#06b6d4' : '#64748b'}
+                      fontSize={count > 20 ? '7.5' : '9'}
+                      fontWeight={isSelected ? 'bold' : 'normal'}
+                      fontFamily="ui-monospace, monospace"
+                      className="pointer-events-none"
+                    >
+                      {bar.label}
+                    </text>
+                  )}
+
+                  {/* Transparent Interactive Hit-Area for Easy Touch/Tap */}
+                  <rect
+                    x={barX - Math.max(2, gap / 2)}
+                    y={paddingTop}
+                    width={barWidth + Math.max(4, gap)}
+                    height={plotHeight + 22}
+                    fill="transparent"
+                    onClick={() => {
+                      triggerLightHaptic(hapticEnabled);
+                      setSelectedBarIdx(idx);
+                    }}
+                    onMouseEnter={() => {
+                      setSelectedBarIdx(idx);
+                    }}
+                    className="cursor-pointer"
+                  />
+                </g>
+              );
+            })}
+          </svg>
         </div>
 
-        <p className="text-[11px] text-slate-400">
-          Showing totals for {activeMonthName}
-        </p>
+        {/* Selected Day/Period Category Breakdown Popover */}
+        {activeSelectedBar && (
+          <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-700/80 shadow-md space-y-2 animate-in fade-in duration-150">
+            <div className="flex items-center justify-between pb-1.5 border-b border-slate-800 text-xs">
+              <div className="flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-cyan-400" />
+                <span className="font-bold text-white">{activeSelectedBar.fullDate}</span>
+              </div>
+              <span className="font-mono font-extrabold text-white text-sm">
+                Total: ₦{formatNaira(activeSelectedBar.total)}
+              </span>
+            </div>
+
+            {activeSelectedBar.total > 0 ? (
+              <div className="grid grid-cols-2 gap-1.5">
+                {STACK_CATEGORIES.map((catId) => {
+                  const amt = activeSelectedBar.breakdown[catId] || 0;
+                  if (amt <= 0) return null;
+                  const cat = CATEGORY_MAP[catId];
+                  const percent = Math.round((amt / activeSelectedBar.total) * 100);
+
+                  return (
+                    <div
+                      key={catId}
+                      className="flex items-center justify-between p-2 rounded-lg bg-slate-950/70 border border-slate-800 text-xs"
+                    >
+                      <span className="flex items-center gap-1.5 truncate text-slate-300">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: CATEGORY_COLORS[catId]?.hex }}
+                        />
+                        <span className="truncate">{cat?.emoji} {cat?.name}</span>
+                      </span>
+                      <span className="font-mono font-bold text-white shrink-0 ml-1">
+                        ₦{formatNaira(amt)}
+                        <span className="text-[10px] text-slate-400 ml-1 font-normal font-mono">
+                          {percent}%
+                        </span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-400 font-mono text-center py-1">
+                ₦0 recorded • No expenses for this date
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Color Legend for Stacked Categories */}
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1 text-[10px] text-slate-400 border-t border-slate-800/80">
+          {activeCategories.map((cat) => (
+            <div key={cat.id} className="flex items-center gap-1">
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: CATEGORY_COLORS[cat.id]?.hex }}
+              />
+              <span className="text-slate-300">{cat.name}</span>
+            </div>
+          ))}
+        </div>
       </div>
+    );
+  };
 
-      {/* 3. Visual Stacked Progress Bar (Horizontal Allocation relative to Row 2 spend) */}
+  // 3. Category Breakdown (Stacked Progress Bar & Cards Grid) Renderer
+  const renderCategoryBreakdownCard = () => (
+    <div key="categoryBreakdown" className="space-y-4">
+      {/* Visual Stacked Progress Bar */}
       <div className="p-4 rounded-2xl bg-[#1e293b] border border-slate-700/80 shadow-md space-y-2.5">
         <div className="flex items-center justify-between text-xs">
           <span className="font-semibold text-slate-300 uppercase tracking-wider">
@@ -394,7 +916,7 @@ export const StatsScreen: React.FC<Props> = ({
         )}
       </div>
 
-      {/* 4. Category Breakdown Grid */}
+      {/* Category Breakdown Grid */}
       <div>
         <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2.5">
           Category Breakdown
@@ -424,7 +946,6 @@ export const StatsScreen: React.FC<Props> = ({
                   ₦{formatNaira(data.total)}
                 </div>
 
-                {/* Progress mini bar */}
                 <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
                   <div
                     className="h-full rounded-full transition-all duration-500"
@@ -439,173 +960,234 @@ export const StatsScreen: React.FC<Props> = ({
           })}
         </div>
       </div>
+    </div>
+  );
 
-      {/* 5. Loop Habit Tracker "Score / Spend Velocity" Card */}
-      <div className="p-4 rounded-2xl bg-[#1e293b] border border-slate-700/80 shadow-md space-y-3 relative overflow-hidden">
-        {/* Glow ambient background */}
-        <div className="absolute top-0 right-0 w-36 h-36 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
+  // 4. Recent Transactions Feed Renderer
+  const renderRecentFeedCard = () => {
+    const isCurrentMonth = activeMonthName === MONTH_NAMES[new Date().getMonth()];
+    const feedTitle = isCurrentMonth
+      ? 'Recent Transactions (Past 24 Hours)'
+      : `${activeMonthName} Transactions (${monthTransactions.length})`;
 
-        {/* Card Header matching Loop Habit Tracker */}
-        <div className="flex items-center justify-between relative z-10">
-          <div className="flex items-baseline gap-2.5">
-            <span className="text-xs font-bold text-cyan-400 uppercase tracking-widest flex items-center gap-1.5">
-              <Activity className="w-3.5 h-3.5 text-cyan-400" />
-              Score
-            </span>
-            <span className="text-xl font-bold font-mono text-white tracking-tight">
-              {scoreData.currentPoint.score}%
-            </span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/80 text-cyan-300 border border-cyan-500/30">
-              {scoreData.currentPoint.score >= 80
-                ? 'High Stability'
-                : scoreData.currentPoint.score >= 50
-                ? 'Moderate'
-                : 'High Velocity'}
-            </span>
+    return (
+      <div key="recentFeed">
+        <Recent24hTransactions
+          transactions={monthTransactions}
+          onDeleteTransaction={onDeleteTransaction}
+          deletingId={deletingId}
+          hapticEnabled={hapticEnabled}
+          title={feedTitle}
+          showAllIfPastMonth={!isCurrentMonth}
+        />
+      </div>
+    );
+  };
+
+  const renderCardById = (cardId: StatsCardId) => {
+    switch (cardId) {
+      case 'totalSpend':
+        return renderTotalSpendCard();
+      case 'scoreChart':
+        return renderStackedBarChartCard();
+      case 'categoryBreakdown':
+        return renderCategoryBreakdownCard();
+      case 'recentFeed':
+        return renderRecentFeedCard();
+    }
+  };
+
+  const visibleCards = layout.filter((c) => c.visible);
+
+  return (
+    <div className="w-full max-w-md mx-auto px-4 pb-28 pt-2 space-y-4">
+      {/* Header with Month, Edit Layout & Refresh */}
+      <div className="flex items-center justify-between">
+        <div>
+          <div className="flex items-center gap-1.5 text-xs text-slate-400 font-semibold uppercase tracking-wider">
+            <Calendar className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
+            <span>Target Month</span>
           </div>
-
-          {/* Timeframe Dropdown */}
-          <div className="relative">
-            <select
-              value={scoreTimeframe}
-              onChange={(e) => {
-                triggerLightHaptic(hapticEnabled);
-                setScoreTimeframe(e.target.value as ScoreTimeframe);
-              }}
-              className="bg-slate-900 border border-slate-700/90 text-slate-200 text-xs rounded-xl px-2.5 py-1.5 pr-7 font-medium appearance-none focus:outline-none focus:border-cyan-500 cursor-pointer shadow-sm hover:border-slate-600 transition"
-            >
-              <option value="Day">Day</option>
-              <option value="Week">Week</option>
-              <option value="Month">Month</option>
-              <option value="Quarter">Quarter</option>
-              <option value="Year">Year</option>
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-2.5 pointer-events-none" />
-          </div>
+          <h2 className="text-xl font-bold text-white tracking-tight">{activeMonthName}</h2>
         </div>
 
-        {/* Minimalist Dark Chart Area with labeled gridlines and smooth bezier spline */}
-        <div className="w-full bg-[#131b2e]/90 rounded-xl p-2.5 border border-slate-800/80 relative">
-          <svg
-            viewBox={`0 0 ${scoreData.width} ${scoreData.height}`}
-            className="w-full h-auto overflow-visible select-none"
+        <div className="flex items-center gap-2">
+          {/* Edit Layout Toggle Button */}
+          <button
+            type="button"
+            onClick={() => {
+              triggerLightHaptic(hapticEnabled);
+              setIsEditingLayout(!isEditingLayout);
+            }}
+            className={`p-2.5 rounded-xl border transition flex items-center gap-1.5 text-xs font-semibold shadow-sm cursor-pointer ${
+              isEditingLayout
+                ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-bold shadow-cyan-500/20'
+                : 'bg-[#1e293b] hover:bg-slate-700 text-slate-300 border-slate-700'
+            }`}
+            title="Customize dashboard cards and order"
           >
-            <defs>
-              <linearGradient id="scoreAreaGradient" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#06b6d4" stopOpacity="0.32" />
-                <stop offset="100%" stopColor="#06b6d4" stopOpacity="0.0" />
-              </linearGradient>
-              <filter id="luminousGlow" x="-50%" y="-50%" width="200%" height="200%">
-                <feDropShadow dx="0" dy="0" stdDeviation="3.5" floodColor="#06b6d4" floodOpacity="0.8" />
-              </filter>
-            </defs>
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>{isEditingLayout ? 'Done' : 'Edit Layout'}</span>
+          </button>
 
-            {/* Horizontal Gridlines labeled 100%, 80%, 60%, 40%, 20% */}
-            {[100, 80, 60, 40, 20].map((level) => {
-              const y = scoreData.paddingTop + (1 - level / 100) * scoreData.plotHeight;
-              return (
-                <g key={level}>
-                  <line
-                    x1={scoreData.paddingLeft}
-                    y1={y}
-                    x2={scoreData.width - scoreData.paddingRight}
-                    y2={y}
-                    stroke="#334155"
-                    strokeWidth="1"
-                    strokeDasharray="3 3"
-                    opacity="0.55"
-                  />
-                  <text
-                    x={scoreData.paddingLeft - 6}
-                    y={y + 3.5}
-                    textAnchor="end"
-                    fill="#64748b"
-                    fontSize="9.5"
-                    fontFamily="ui-monospace, monospace"
-                    fontWeight="600"
-                  >
-                    {level}%
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* Area fill under curve */}
-            {scoreData.areaPath && (
-              <path d={scoreData.areaPath} fill="url(#scoreAreaGradient)" />
-            )}
-
-            {/* Smooth Bezier Spline Stroke */}
-            {scoreData.splinePath && (
-              <path
-                d={scoreData.splinePath}
-                fill="none"
-                stroke="#06b6d4"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            )}
-
-            {/* X-axis ticks and labels */}
-            {scoreData.points.map((pt, idx) => (
-              <g key={idx}>
-                <text
-                  x={pt.x}
-                  y={scoreData.height - 6}
-                  textAnchor="middle"
-                  fill="#64748b"
-                  fontSize="9"
-                  fontFamily="ui-monospace, monospace"
-                >
-                  {pt.label}
-                </text>
-              </g>
-            ))}
-
-            {/* Luminous Accent Dot at current day's score */}
-            {scoreData.currentPoint && (
-              <g>
-                <circle
-                  cx={scoreData.currentPoint.x}
-                  cy={scoreData.currentPoint.y}
-                  r="7.5"
-                  fill="#06b6d4"
-                  fillOpacity="0.25"
-                  className="animate-pulse"
-                />
-                <circle
-                  cx={scoreData.currentPoint.x}
-                  cy={scoreData.currentPoint.y}
-                  r="4"
-                  fill="#06b6d4"
-                  stroke="#ffffff"
-                  strokeWidth="2"
-                  filter="url(#luminousGlow)"
-                />
-              </g>
-            )}
-          </svg>
-        </div>
-
-        {/* Footer info tip */}
-        <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono px-0.5">
-          <span>Stability Score: {scoreData.currentPoint.score}%</span>
-          <span>100% = Spend at or below target</span>
+          {/* Refresh Webhook Button */}
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={isRefreshing}
+            className="p-2.5 rounded-xl bg-[#1e293b] hover:bg-slate-700 active:scale-95 border border-slate-700 text-slate-300 transition flex items-center gap-1.5 text-xs font-semibold shadow-sm cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
+              style={{ color: 'var(--accent-color)' }}
+            />
+            <span>{isRefreshing ? 'Syncing...' : 'Refresh'}</span>
+          </button>
         </div>
       </div>
 
-      {/* 6. Recent Transactions (Past 24 Hours) - Strictly on Stats Screen */}
-      <Recent24hTransactions
-        transactions={transactions}
-        onDeleteTransaction={onDeleteTransaction}
-        deletingId={deletingId}
-        hapticEnabled={hapticEnabled}
-        title="Recent Transactions (Past 24 Hours)"
-      />
+      {/* Customize Dashboard Tray (When Edit Layout is active) */}
+      {isEditingLayout && (
+        <div className="p-4 rounded-2xl bg-[#1a2333] border border-cyan-500/40 shadow-xl space-y-3 animate-in fade-in slide-in-from-top-2 duration-200">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="text-sm">🎛️</span>
+              <div>
+                <h3 className="text-xs font-bold text-white uppercase tracking-wider">
+                  Customize Dashboard
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Reorder cards or toggle visibility
+                </p>
+              </div>
+            </div>
 
-      {/* 7. Action Row: Export CSV & Open in Google Sheets */}
-      <div className="space-y-2.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleResetLayout}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition flex items-center gap-1 cursor-pointer border border-slate-700"
+                title="Reset layout to default"
+              >
+                <RotateCcw className="w-3 h-3 text-slate-400" />
+                <span className="text-[11px]">Reset</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerLightHaptic(hapticEnabled);
+                  setIsEditingLayout(false);
+                }}
+                className="py-1 px-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center gap-1 cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5 stroke-[3]" />
+                <span>Done</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Cards List with Up/Down buttons and Visibility toggle */}
+          <div className="space-y-1.5">
+            {layout.map((item, idx) => {
+              const meta = CARD_LABELS[item.id];
+              return (
+                <div
+                  key={item.id}
+                  className={`flex items-center justify-between p-2.5 rounded-xl border transition ${
+                    item.visible
+                      ? 'bg-slate-900/90 border-slate-700/80 text-white'
+                      : 'bg-slate-950/60 border-slate-800/80 text-slate-500 opacity-60'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="text-base shrink-0">{meta.icon}</span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold truncate">
+                          {meta.title}
+                        </span>
+                        {!item.visible && (
+                          <span className="text-[9px] font-mono px-1.5 py-0.2 bg-slate-800 text-slate-400 rounded">
+                            Hidden
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-400 truncate">{meta.subtitle}</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {/* Move Up */}
+                    <button
+                      type="button"
+                      onClick={() => handleMoveCard(idx, 'up')}
+                      disabled={idx === 0}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                      title="Move up"
+                    >
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    </button>
+
+                    {/* Move Down */}
+                    <button
+                      type="button"
+                      onClick={() => handleMoveCard(idx, 'down')}
+                      disabled={idx === layout.length - 1}
+                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
+                      title="Move down"
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+
+                    {/* Toggle Visibility */}
+                    <button
+                      type="button"
+                      onClick={() => handleToggleCardVisibility(item.id)}
+                      className={`p-1.5 rounded-lg transition cursor-pointer ml-1 ${
+                        item.visible
+                          ? 'bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30'
+                          : 'bg-slate-800 text-slate-500 hover:text-slate-300'
+                      }`}
+                      title={item.visible ? 'Hide card' : 'Show card'}
+                    >
+                      {item.visible ? (
+                        <Eye className="w-3.5 h-3.5" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Render Dashboard Cards in Customized Order */}
+      {visibleCards.length === 0 ? (
+        <div className="p-8 rounded-2xl bg-[#1e293b] border border-slate-700 text-center space-y-3">
+          <p className="text-sm font-semibold text-slate-300">
+            All dashboard cards are currently hidden.
+          </p>
+          <p className="text-xs text-slate-500">
+            Use "Edit Layout" to show cards or restore defaults.
+          </p>
+          <button
+            type="button"
+            onClick={handleShowAllCards}
+            className="px-4 py-2 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs cursor-pointer hover:bg-cyan-400 transition"
+          >
+            Show All Cards
+          </button>
+        </div>
+      ) : (
+        visibleCards.map((item) => renderCardById(item.id))
+      )}
+
+      {/* Action Row: Export CSV & Open in Google Sheets */}
+      <div className="space-y-2.5 pt-2">
         <button
           type="button"
           onClick={handleExportCSV}
