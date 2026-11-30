@@ -22,9 +22,14 @@ Stats screen ◀──────── snapshot in the response ───┘
   entries, not one request per item.
 - **One GET per month** on load, on month change, and on retry. `?month=ALL` is only requested when
   you open the Quarter or Year chart.
-- **No offline queue, no optimistic totals.** If the sheet cannot be reached, the form is restored
-  and the app says so. It never shows a number the sheet did not confirm.
-- **Local storage holds settings only** — webhook URL, sheet URL, month, theme, budget, layout.
+- **Offline logging uses a small outbox.** Entries logged without a connection wait in
+  `nairatrack_outbox` with their ids, show as "waiting to send", and go up as one batch when the
+  connection returns. The ids make a retry harmless. Receipt photos need a connection, because the
+  photo is uploaded before the entry is written.
+- **No optimistic totals.** The app never shows a number the sheet did not confirm; offline entries
+  are counted separately until they land.
+- **Local storage holds settings and the outbox only** — webhook URL, sheet URL, month, theme,
+  budget, layout, receipt folder, and unsent entries.
 
 ## The sheet
 
@@ -33,7 +38,11 @@ Stats screen ◀──────── snapshot in the response ───┘
 | id | month | date | day | category | amount | note | created_at | deleted |
 |----|-------|------|-----|----------|--------|------|------------|---------|
 
-`month` is `YYYY-MM`. Deletes are soft (`deleted = TRUE`), so the row survives.
+`month` is `YYYY-MM`. Deletes are soft (`deleted = TRUE`), so the row survives. `receipt` holds the
+Drive link when a photo was attached.
+
+Receipts go to the Drive folder set in Settings (paste the folder link), or to `Tally Receipts` in
+My Drive when none is set. The file is shared view-only by link so the app can display it.
 
 The monthly tab is still yours to read. Tally writes into it as a mirror, and it is layout-aware:
 
@@ -75,12 +84,13 @@ npm run build
 ```
 
 The backend suite covers all three tab layouts, month/year resolution, batch insert, retry
-idempotency, formula-preserving mirroring, soft delete with cell recompute, and explicit errors.
-The transport suite proves one request per log, redirect following, and that a dropped connection
-no longer triggers a `no-cors` retry or a fake success.
+idempotency, formula-preserving mirroring with cell notes, soft delete, receipt uploads, month-tab
+generation and repair, and explicit errors. The transport suite proves one request per log, redirect
+following, the outbox payload shape, and that a dropped connection no longer triggers a `no-cors`
+retry or a fake success.
 
 ## Scope
 
 Single user, Naira, six fixed categories. No AI parsing (the parser is regex plus a safe arithmetic
-evaluator), no receipt uploads, no multi-user auth. Those were removed on purpose: the sheet is the
-database and the browser holds no copy.
+evaluator), no multi-user auth. Receipts are stored in Drive; offline entries queue locally and
+replay as a batch.

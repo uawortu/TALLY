@@ -530,6 +530,7 @@ function populateMonthTab(ss, sheet, key) {
   var budget = previousBudget(ss, key) || [30000, 15000, 10000, 20000, 0, 2000];
 
   sheet.getRange(1, 1, totalRow + 2, 10).clearContent();
+  try { sheet.getRange(1, 1, totalRow + 2, 10).clearNote(); } catch (e) { /* older API */ }
 
   // A 31-day month needs one more day row than the 30-day TEMPLATE block.
   if (days > 30) {
@@ -630,13 +631,15 @@ function daysInMonthFor(key) {
   return new Date(parsed.year, parsed.monthIndex + 1, 0).getDate();
 }
 
-/** Creates the next six months, so a new month is never a surprise. */
-function createMonthsAhead() {
+/** Creates a run of months starting at startKey (YYYY-MM). */
+function createMonthsFrom(startKey, count) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var now = new Date();
+  var start = parseMonthParam(startKey);
+  if (!start || !start.key) return 'Invalid start month: ' + startKey;
+
   var report = [];
-  for (var i = 1; i <= 6; i++) {
-    var date = new Date(now.getFullYear(), now.getMonth() + i, 1);
+  for (var i = 0; i < count; i++) {
+    var date = new Date(start.year, start.monthIndex + i, 1);
     var key = monthKey(date.getFullYear(), date.getMonth());
     var sheet = ensureMonthTab(ss, key);
     report.push((sheet ? sheet.getName() : key) + (sheet ? ' ok' : ' failed'));
@@ -644,6 +647,30 @@ function createMonthsAhead() {
   SpreadsheetApp.flush();
   Logger.log(report.join('\n'));
   return report.join('\n');
+}
+
+/** One-off: create January to June 2027. */
+function createFirstHalf2027() {
+  return createMonthsFrom('2027-01', 6);
+}
+
+/** Asks for a YYYY-MM month and rebuilds that tab's dates and formulas. */
+function repairMonthTabPrompt() {
+  var ui = SpreadsheetApp.getUi();
+  var answer = ui.prompt(
+    'Rebuild a month tab',
+    'Type the month as YYYY-MM (for example 2026-12):',
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (answer.getSelectedButton() !== ui.Button.OK) return 'Cancelled';
+  return rebuildMonthTab(answer.getResponseText().trim());
+}
+
+/** Creates the next six months, so a new month is never a surprise. */
+function createMonthsAhead() {
+  var now = new Date();
+  var next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  return createMonthsFrom(monthKey(next.getFullYear(), next.getMonth()), 6);
 }
 
 /** Menu helper: create next month's tab ahead of time. */
@@ -1272,8 +1299,10 @@ function onOpen() {
       .addItem('Backfill ledger from month tabs', 'backfillLedger')
       .addItem('Repair ledger month column', 'repairLedgerMonths')
       .addItem("Rebuild this month's tab", 'rebuildCurrentMonthTab')
+      .addItem("Rebuild a month's tab…", 'repairMonthTabPrompt')
       .addItem("Create next month's tab", 'createNextMonthTab')
       .addItem('Create next 6 months', 'createMonthsAhead')
+      .addItem('Create Jan–Jun 2027', 'createFirstHalf2027')
       .addSeparator()
       .addItem('Lock past months', 'lockPastMonths')
       .addItem('Unlock this month', 'unlockThisMonthTab')

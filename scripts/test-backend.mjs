@@ -84,6 +84,13 @@ class FakeRange {
     }
   }
 
+  clearNote() {
+    for (let r = 0; r < this.numRows; r++) {
+      for (let c = 0; c < this.numCols; c++) this.sheet.setNote(this.row + r, this.col + c, '');
+    }
+    return this;
+  }
+
   copyTo() { return this; }
 }
 
