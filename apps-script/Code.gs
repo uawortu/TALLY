@@ -7,15 +7,20 @@
  *  - Every write happens under LockService; every POST returns the fresh month snapshot.
  *  - Month keys are YYYY-MM. Tab names carry the year ("NOVEMBER 2026") and are
  *    matched on the full name, never on a three-letter prefix.
+ *  - Finished months are locked with sheet protection (see lockPastMonths). The
+ *    script runs as the owner, so it can still write the mirror; only humans are
+ *    stopped. The ledger is never protected.
  *  - No appendRow fallback: if a row/column cannot be found, return an error.
  *
  * Setup: Extensions > Apps Script > paste this file > Deploy > New deployment >
  * Web app > Execute as: Me > Who has access: Anyone. Then run backfillLedger()
- * once from the editor to import the existing monthly tabs.
+ * once from the editor to import the existing monthly tabs, and run
+ * lockPastMonths() once to close every finished month and install the daily
+ * 01:00 lock trigger.
  */
 
 var LEDGER_SHEET_NAME = 'TallyLog';
-var LEDGER_HEADERS = ['id', 'month', 'date', 'day', 'category', 'amount', 'note', 'created_at', 'deleted'];
+var LEDGER_HEADERS = ['id', 'month', 'date', 'day', 'category', 'amount', 'note', 'created_at', 'deleted', 'receipt'];
 
 var MONTH_NAMES = [
   'JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE',
@@ -379,6 +384,12 @@ function ensureLedger(ss) {
     sheet.getRange(1, 1, 1, LEDGER_HEADERS.length).setValues([LEDGER_HEADERS]);
     sheet.getRange(1, 1, 1, LEDGER_HEADERS.length).setFontWeight('bold');
     sheet.setFrozenRows(1);
+  } else {
+    // Older ledgers predate the receipt column.
+    var header = sheet.getRange(1, 1, 1, LEDGER_HEADERS.length).getValues()[0];
+    if (header[LEDGER_HEADERS.length - 1] !== 'receipt') {
+      sheet.getRange(1, LEDGER_HEADERS.length).setValue('receipt').setFontWeight('bold');
+    }
   }
   // Sheets silently turns "2026-11" into a date. Force the month column to text
   // so month keys survive a round trip.
@@ -407,7 +418,8 @@ function readLedger(ss) {
       amount: round2(parseCurrencyNumber(row[5])),
       note: String(row[6] || ''),
       created_at: isDateValue(row[7]) ? row[7].toISOString() : String(row[7] || ''),
-      deleted: row[8] === true || headerText(row[8]) === 'TRUE'
+      deleted: row[8] === true || headerText(row[8]) === 'TRUE',
+      receipt: String(row[9] || '')
     });
   }
   return out;
@@ -426,7 +438,8 @@ function appendLedgerRows(ss, entries) {
       entry.amount,
       entry.note || '',
       entry.created_at || new Date().toISOString(),
-      false
+      false,
+      entry.receipt || ''
     ];
   });
   var start = sheet.getLastRow() + 1;
@@ -523,7 +536,11 @@ function populateMonthTab(ss, sheet, key) {
     try { sheet.getRange(36, 1, 1, 10).copyTo(sheet.getRange(37, 1, 1, 10), { formatOnly: true }); } catch (e) {}
   }
 
-  sheet.getRange(1, 1).setValue(MONTH_NAMES[parsed.monthIndex]).setNumberFormat('@').setFontWeight('bold').setFontSize(14);
+  sheet.getRange(1, 1)
+    .setValue(new Date(parsed.year, parsed.monthIndex, 1))
+    .setNumberFormat('mmmm yyyy')
+    .setFontWeight('bold')
+    .setFontSize(14);
 
   sheet.getRange(2, 1).setValue('Actual Spend');
   for (var c = 0; c < 6; c++) {
@@ -560,27 +577,73 @@ function populateMonthTab(ss, sheet, key) {
 
   for (var d = 0; d < days; d++) {
     var row = first + d;
-    sheet.getRange(row, 1).setValue(new Date(parsed.year, parsed.monthIndex, d + 1));
+    sheet.getRange(row, 1).setValue(new Date(parsed.year, parsed.monthIndex, d + 1)).setNumberFormat('dddd d');
     sheet.getRange(row, 8).setValue('=SUM(B' + row + ':G' + row + ')');
   }
+  sheet.getRange(first, 2, days, 7).setNumberFormat('[$₦]#,##0.00');
 
   sheet.getRange(totalRow, 1).setValue('TOTAL').setFontWeight('bold');
-  sheet.getRange(totalRow, 8).setValue('=SUM(H' + first + ':H' + last + ')');
-  sheet.getRange(totalRow, 9).setValue('=SUM(I' + first + ':I' + last + ')');
+  sheet.getRange(totalRow, 8).setValue('=SUM(H' + first + ':H' + last + ')').setNumberFormat('[$₦]#,##0.00');
+  sheet.getRange(totalRow, 9).setValue('=SUM(I' + first + ':I' + last + ')').setNumberFormat('[$₦]#,##0.00');
   return sheet;
 }
 
-/** Returns the month tab, creating it from TEMPLATE when it does not exist. */
+/** Returns the month tab, creating it from TEMPLATE (or the newest month tab). */
 function ensureMonthTab(ss, key) {
   var existing = findMonthSheet(ss, key);
   if (existing) return existing;
   var parsed = parseMonthParam(key);
   if (!parsed || !parsed.key) return null;
 
-  var template = ss.getSheetByName('TEMPLATE');
-  var sheet = template ? template.copyTo(ss) : ss.insertSheet();
+  var pattern = ss.getSheetByName('TEMPLATE');
+  if (!pattern) {
+    var tabs = monthTabs(ss);
+    if (tabs.length) pattern = tabs[tabs.length - 1].sheet;
+  }
+
+  var sheet = pattern ? pattern.copyTo(ss) : ss.insertSheet();
   sheet.setName(monthLabel(parsed.key));
   return populateMonthTab(ss, sheet, parsed.key);
+}
+
+/**
+ * Rewrites an existing month tab's dates, ranges and formulas without touching
+ * its formatting. Use it after a hand-made copy (e.g. a tab cloned from the
+ * previous month still carries last month's dates).
+ */
+function rebuildMonthTab(key) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = findMonthSheet(ss, key);
+  if (!sheet) return 'No tab for ' + monthLabel(key);
+  populateMonthTab(ss, sheet, key);
+  SpreadsheetApp.flush();
+  return 'Rebuilt ' + sheet.getName() + ' (' + daysInMonthFor(key) + ' days)';
+}
+
+function rebuildCurrentMonthTab() {
+  var now = new Date();
+  return rebuildMonthTab(monthKey(now.getFullYear(), now.getMonth()));
+}
+
+function daysInMonthFor(key) {
+  var parsed = parseMonthParam(key);
+  return new Date(parsed.year, parsed.monthIndex + 1, 0).getDate();
+}
+
+/** Creates the next six months, so a new month is never a surprise. */
+function createMonthsAhead() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var now = new Date();
+  var report = [];
+  for (var i = 1; i <= 6; i++) {
+    var date = new Date(now.getFullYear(), now.getMonth() + i, 1);
+    var key = monthKey(date.getFullYear(), date.getMonth());
+    var sheet = ensureMonthTab(ss, key);
+    report.push((sheet ? sheet.getName() : key) + (sheet ? ' ok' : ' failed'));
+  }
+  SpreadsheetApp.flush();
+  Logger.log(report.join('\n'));
+  return report.join('\n');
 }
 
 /** Menu helper: create next month's tab ahead of time. */
@@ -619,13 +682,13 @@ function mirrorAdd(ss, key, entry) {
   }
   cell.setValue('=' + (body ? body + '+' : '') + round2(entry.amount));
 
-  if (entry.note && layout.cols.notes) {
-    var noteCell = sheet.getRange(row, layout.cols.notes);
-    var currentNote = String(noteCell.getValue() || '').trim();
+  if (entry.note) {
+    // A real cell note (right-click > Insert note), not text in a column.
     var line = noteLine(entry.amount, entry.note);
-    if (currentNote.indexOf(line) === -1) {
-      noteCell.setValue(currentNote ? currentNote + '\n' + line : line);
-      noteCell.setWrap(true);
+    var existingNote = '';
+    try { existingNote = String(cell.getNote() || '').trim(); } catch (e) { existingNote = ''; }
+    if (existingNote.indexOf(line) === -1) {
+      cell.setNote(existingNote ? existingNote + '\n' + line : line);
     }
   }
   return 'ok';
@@ -651,12 +714,9 @@ function mirrorRecompute(ss, key, day, category, ledger) {
     }
   });
 
-  sheet.getRange(row, col).setValue(amounts.length ? '=' + amounts.join('+') : '');
-  if (layout.cols.notes) {
-    var noteCell = sheet.getRange(row, layout.cols.notes);
-    noteCell.setValue(notes.join('\n'));
-    noteCell.setWrap(true);
-  }
+  var cell = sheet.getRange(row, col);
+  cell.setValue(amounts.length ? '=' + amounts.join('+') : '');
+  cell.setNote(notes.join('\n'));
   return 'ok';
 }
 
@@ -682,6 +742,7 @@ function buildSnapshot(ss, key) {
       categoryName: categoryLabel(entry.category),
       amount: entry.amount,
       note: entry.note,
+      receiptUrl: entry.receipt || '',
       timestamp: entry.timestamp || noonTimestamp(
         parseInt(String(entry.date).slice(0, 4), 10),
         parseInt(String(entry.date).slice(5, 7), 10) - 1,
@@ -757,6 +818,7 @@ function doPost(e) {
     }
     if (action === 'add') return handleAdd(ss, data);
     if (action === 'delete') return handleDelete(ss, data);
+    if (action === 'upload') return handleUpload(data);
 
     return jsonResponse({ status: 'error', message: 'Unknown action: ' + action });
   } catch (err) {
@@ -790,7 +852,8 @@ function cleanEntry(raw, fallbackMonth) {
     category: category,
     amount: amount,
     note: String(raw.note || '').slice(0, 500),
-    created_at: raw.created_at || new Date().toISOString()
+    created_at: raw.created_at || new Date().toISOString(),
+    receipt: String(raw.receiptUrl || raw.receipt || '').slice(0, 500)
   };
 }
 
@@ -833,7 +896,14 @@ function handleAdd(ss, data) {
 
   var mirrorResults = {};
   fresh.forEach(function (entry) {
-    var result = mirrorAdd(ss, entry.month, entry);
+    var result;
+    try {
+      result = mirrorAdd(ss, entry.month, entry);
+    } catch (err) {
+      // The ledger row is already saved; a mirror failure must never lose it.
+      result = 'mirror-error';
+      Logger.log('mirrorAdd failed for ' + entry.month + ': ' + (err && err.message ? err.message : err));
+    }
     mirrorResults[result] = (mirrorResults[result] || 0) + 1;
   });
 
@@ -874,11 +944,79 @@ function handleDelete(ss, data) {
     var sheet = ensureLedger(ss);
     sheet.getRange(target.rowNumber, LEDGER_HEADERS.indexOf('deleted') + 1).setValue(true);
     ledger.forEach(function (entry) { if (entry.id === id) entry.deleted = true; });
-    mirrorRecompute(ss, target.month, target.day, target.category, ledger);
+    try {
+      mirrorRecompute(ss, target.month, target.day, target.category, ledger);
+    } catch (err) {
+      Logger.log('mirrorRecompute failed for ' + target.month + ': ' + (err && err.message ? err.message : err));
+    }
     SpreadsheetApp.flush();
   }
 
   return jsonResponse({ status: 'success', deleted: id, snapshot: buildSnapshot(ss, monthKey) });
+}
+
+/* ------------------------------------------------------------------ */
+/* Receipts (Google Drive)                                             */
+/* ------------------------------------------------------------------ */
+
+function folderIdFrom(raw) {
+  var value = String(raw || '').trim();
+  var match = value.match(/\/folders\/([a-zA-Z0-9_-]{10,})/);
+  if (match) return match[1];
+  if (/^[a-zA-Z0-9_-]{10,}$/.test(value)) return value;
+  return '';
+}
+
+function resolveReceiptFolder(raw) {
+  var id = folderIdFrom(raw);
+  if (id) {
+    try { return DriveApp.getFolderById(id); } catch (e) { /* fall through */ }
+  }
+  var existing = DriveApp.getFoldersByName('Tally Receipts');
+  return existing.hasNext() ? existing.next() : DriveApp.createFolder('Tally Receipts');
+}
+
+/**
+ * Saves one receipt image to Drive and returns a link the PWA can render.
+ * The folder comes from Settings (a Drive folder link); without one it uses
+ * (and creates) "Tally Receipts" in My Drive.
+ */
+function handleUpload(data) {
+  var raw = String(data.base64 || '');
+  if (!raw) return jsonResponse({ status: 'error', message: 'No image received' });
+
+  var match = raw.match(/^data:([^;]+);base64,(.*)$/);
+  var mime = match ? match[1] : (data.mimeType || 'image/jpeg');
+  var payload = match ? match[2] : raw;
+
+  if (payload.length > 12 * 1024 * 1024) {
+    return jsonResponse({ status: 'error', message: 'Image is too large (max ~9 MB after encoding)' });
+  }
+
+  var folder;
+  try { folder = resolveReceiptFolder(data.folderId || data.folderUrl); }
+  catch (err) { return jsonResponse({ status: 'error', message: 'Cannot open the receipt folder: ' + err }); }
+
+  var name = String(data.filename || ('receipt-' + new Date().toISOString().replace(/[:.]/g, '-') + '.jpg'));
+  var file;
+  try {
+    var blob = Utilities.newBlob(Utilities.base64Decode(payload), mime, name);
+    file = folder.createFile(blob);
+  } catch (err) {
+    return jsonResponse({ status: 'error', message: 'Could not save the image: ' + err });
+  }
+
+  var fileId = file.getId();
+  try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { /* domain policy */ }
+
+  return jsonResponse({
+    status: 'success',
+    id: fileId,
+    name: file.getName(),
+    folder: folder.getName(),
+    url: 'https://drive.google.com/uc?export=view&id=' + fileId,
+    viewUrl: 'https://drive.google.com/file/d/' + fileId + '/view'
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -905,7 +1043,7 @@ function doGet(e) {
         transactions.push({
           id: entry.id, month: entry.month, date: entry.date, day: entry.day,
           category: entry.category, categoryName: categoryLabel(entry.category),
-          amount: entry.amount, note: entry.note, timestamp: entry.timestamp
+          amount: entry.amount, note: entry.note, receiptUrl: entry.receipt || '', timestamp: entry.timestamp
         });
       });
 
@@ -981,13 +1119,164 @@ function backfillLedger() {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* Closed-month locks                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Once a month is over its tab is frozen with sheet protection, so a stray
+ * keystroke (or a copied cell) cannot rewrite history.
+ *
+ * This never blocks Tally itself: the web app is deployed "Execute as: Me",
+ * so the script runs with the owner's rights and writes through protection.
+ * Only interactive edits are stopped, and the ledger — the real source of
+ * truth — is not touched at all.
+ */
+var CLOSED_MONTH_DESCRIPTION = 'Closed month - read only. Tally still logs here through the ledger.';
+var LOCK_TRIGGER_HANDLER = 'lockPastMonths';
+var SPREADSHEET_ID_PROPERTY = 'TALLY_SPREADSHEET_ID';
+
+/**
+ * The sheet to work on. A time-driven trigger has no "active" spreadsheet, so
+ * the id is remembered in script properties on the first menu/editor run.
+ */
+function tallySpreadsheet() {
+  var ss = null;
+  try { ss = SpreadsheetApp.getActiveSpreadsheet(); } catch (e) { ss = null; }
+  var props = null;
+  try { props = PropertiesService.getScriptProperties(); } catch (e) { props = null; }
+  if (ss) {
+    if (props) {
+      try { props.setProperty(SPREADSHEET_ID_PROPERTY, ss.getId()); } catch (e) { /* read-only props: ignore */ }
+    }
+    return ss;
+  }
+  var id = props ? props.getProperty(SPREADSHEET_ID_PROPERTY) : '';
+  if (!id) throw new Error('No spreadsheet id stored yet — run lockPastMonths once from the sheet.');
+  return SpreadsheetApp.openById(id);
+}
+
+function currentMonthKey() {
+  var now = new Date();
+  return monthKey(now.getFullYear(), now.getMonth());
+}
+
+function sheetProtection(sheet) {
+  var existing = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET);
+  return existing.length ? existing[0] : sheet.protect();
+}
+
+/** True when the tab already has a real (not warning-only) sheet protection. */
+function isMonthLocked(sheet) {
+  var existing = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET);
+  for (var i = 0; i < existing.length; i++) {
+    try { if (!existing[i].isWarningOnly()) return true; } catch (e) { return true; }
+  }
+  return false;
+}
+
+/** Locks one tab: no editors but the owner, no warning-only escape hatch. */
+function lockTab(sheet) {
+  var protection = sheetProtection(sheet);
+  protection.setDescription(CLOSED_MONTH_DESCRIPTION);
+  protection.setWarningOnly(false);
+  try {
+    if (protection.canDomainEdit && protection.canDomainEdit()) protection.setDomainEdit(false);
+  } catch (e) { /* consumer account: no domain */ }
+  try {
+    var editors = protection.getEditors();
+    if (editors && editors.length) protection.removeEditors(editors);
+  } catch (e) { /* only reachable for the owner anyway */ }
+  return protection;
+}
+
+function monthLockTriggerExists() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === LOCK_TRIGGER_HANDLER) return true;
+  }
+  return false;
+}
+
+/** Daily 01:00 check in the spreadsheet's own timezone. Safe to call repeatedly. */
+function ensureMonthLockTrigger() {
+  if (typeof ScriptApp === 'undefined') return false;
+  if (monthLockTriggerExists()) return false;
+  var timezone = 'Africa/Lagos';
+  try { timezone = tallySpreadsheet().getSpreadsheetTimeZone() || timezone; } catch (e) { /* keep default */ }
+  ScriptApp.newTrigger(LOCK_TRIGGER_HANDLER)
+    .timeBased()
+    .inTimezone(timezone)
+    .atHour(1)
+    .everyDays(1)
+    .create();
+  return true;
+}
+
+/**
+ * Locks every month tab before the current one. Idempotent: re-running only
+ * tops up tabs that appeared later. The current and future tabs stay open.
+ */
+function lockPastMonths() {
+  var ss = tallySpreadsheet();
+  var current = currentMonthKey();
+  var locked = [];
+  var already = [];
+  var open = [];
+  var failed = [];
+
+  monthTabs(ss).forEach(function (tab) {
+    var name = tab.sheet.getName();
+    if (tab.key >= current) { open.push(name); return; }
+    var wasLocked = false;
+    try { wasLocked = isMonthLocked(tab.sheet); } catch (e) { wasLocked = false; }
+    try {
+      lockTab(tab.sheet);
+      if (wasLocked) already.push(name); else locked.push(name);
+    } catch (err) {
+      failed.push(name + ' (' + (err && err.message ? err.message : err) + ')');
+    }
+  });
+
+  try { ensureMonthLockTrigger(); } catch (e) { /* trigger is a convenience, not a requirement */ }
+
+  var lines = ['Open month: ' + monthLabel(current)];
+  if (locked.length) lines.push('Locked now (' + locked.length + '): ' + locked.join(', '));
+  if (already.length) lines.push('Already locked: ' + already.length + ' tab(s)');
+  if (failed.length) lines.push('FAILED: ' + failed.join(', '));
+  if (open.length) lines.push('Left editable: ' + open.join(', '));
+  var message = lines.join('\n');
+  Logger.log(message);
+  return message;
+}
+
+/** Menu helper: unlock the tab you are looking at (mis-typed the past?). */
+function unlockThisMonthTab() {
+  var sheet = tallySpreadsheet().getActiveSheet();
+  if (!monthKeyFromTabName(sheet.getName())) {
+    var notMonth = 'Not a month tab: ' + sheet.getName();
+    Logger.log(notMonth);
+    return notMonth;
+  }
+  var protections = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET);
+  protections.forEach(function (protection) { protection.remove(); });
+  var message = 'Unlocked ' + sheet.getName() + ' (' + protections.length + ' protection(s) removed)';
+  Logger.log(message);
+  return message;
+}
+
 function onOpen() {
   try {
     SpreadsheetApp.getUi()
       .createMenu('Tally')
       .addItem('Backfill ledger from month tabs', 'backfillLedger')
       .addItem('Repair ledger month column', 'repairLedgerMonths')
+      .addItem("Rebuild this month's tab", 'rebuildCurrentMonthTab')
       .addItem("Create next month's tab", 'createNextMonthTab')
+      .addItem('Create next 6 months', 'createMonthsAhead')
+      .addSeparator()
+      .addItem('Lock past months', 'lockPastMonths')
+      .addItem('Unlock this month', 'unlockThisMonthTab')
       .addToUi();
   } catch (err) { /* no UI context (triggers) */ }
 }

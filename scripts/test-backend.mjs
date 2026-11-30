@@ -46,6 +46,15 @@ class FakeRange {
     return typeof value === 'string' && value.startsWith('=') ? value : '';
   }
 
+  getNote() {
+    return this.sheet.getNote(this.row, this.col);
+  }
+
+  setNote(text) {
+    this.sheet.setNote(this.row, this.col, text);
+    return this;
+  }
+
   getValues() {
     const out = [];
     for (let r = 0; r < this.numRows; r++) {
@@ -78,10 +87,47 @@ class FakeRange {
   copyTo() { return this; }
 }
 
+class FakeProtection {
+  constructor(sheet) {
+    this.sheet = sheet;
+    this.description = '';
+    this.warningOnly = false;
+    this.editors = ['owner@example.com'];
+    this.domainEdit = false;
+  }
+
+  getDescription() { return this.description; }
+  setDescription(text) { this.description = String(text); return this; }
+  isWarningOnly() { return this.warningOnly; }
+
+  setWarningOnly(flag) {
+    this.warningOnly = !!flag;
+    if (this.warningOnly) this.editors = [];
+    return this;
+  }
+
+  canDomainEdit() { return false; }
+  setDomainEdit(flag) { this.domainEdit = !!flag; return this; }
+  getEditors() { return this.editors.slice(); }
+
+  removeEditors(list) {
+    this.editors = this.editors.filter((email) => !list.includes(email));
+    return this;
+  }
+
+  remove() {
+    this.removed = true;
+    const index = this.sheet.protections.indexOf(this);
+    if (index !== -1) this.sheet.protections.splice(index, 1);
+  }
+}
+
 class FakeSheet {
   constructor(name) {
     this.name = name;
     this.cells = new Map();
+    this.notes = new Map();
+    this.protections = [];
   }
 
   getName() { return this.name; }
@@ -89,6 +135,23 @@ class FakeSheet {
   setName(name) {
     this.name = name;
     return this;
+  }
+
+  getProtections() { return this.protections.slice(); }
+
+  protect() {
+    const protection = new FakeProtection(this);
+    this.protections.push(protection);
+    return protection;
+  }
+
+  getNote(r, c) {
+    return this.notes.get(`${r}:${c}`) || '';
+  }
+
+  setNote(r, c, text) {
+    if (!text) this.notes.delete(`${r}:${c}`);
+    else this.notes.set(`${r}:${c}`, text);
   }
 
   key(r, c) { return `${r}:${c}`; }
@@ -129,6 +192,7 @@ class FakeSheet {
     if (target && typeof target.insertSheet === 'function') {
       const copy = new FakeSheet(`Copy of ${this.name}`);
       for (const [key, value] of this.cells) copy.cells.set(key, value);
+      for (const [key, value] of this.notes) copy.notes.set(key, value);
       target.sheets.push(copy);
       return copy;
     }
@@ -144,17 +208,25 @@ class FakeSheet {
 class FakeSpreadsheet {
   constructor() {
     this.sheets = [];
+    this.activeSheet = null;
   }
 
   getSheets() { return this.sheets; }
+
+  getActiveSheet() { return this.activeSheet || this.sheets[0]; }
 
   getSheetByName(name) {
     return this.sheets.find((sheet) => sheet.getName() === name) || null;
   }
 
+  getSpreadsheetTimeZone() { return 'Africa/Lagos'; }
+
+  getId() { return 'tally-test-sheet'; }
+
   insertSheet(name) {
     const sheet = new FakeSheet(name);
     this.sheets.push(sheet);
+    if (!this.activeSheet) this.activeSheet = sheet;
     return sheet;
   }
 }
@@ -176,12 +248,74 @@ function buildSheet(ss, name, rows) {
 let uuidCounter = 0;
 const logLines = [];
 const ss = new FakeSpreadsheet();
+const driveFiles = [];
+
+const receiptFolder = {
+  name: 'Tally Receipts',
+  getName() { return this.name; },
+  createFile(blob) {
+    const file = {
+      id: `file-${driveFiles.length + 1}`,
+      name: blob.name,
+      bytes: blob.bytes,
+      mimeType: blob.mimeType,
+      shared: '',
+      getId() { return this.id; },
+      getName() { return this.name; },
+      setSharing(access) { this.shared = access; return this; }
+    };
+    driveFiles.push(file);
+    return file;
+  }
+};
+
+const scriptTriggers = [];
+const lastMenu = { current: null };
+const scriptProperties = new Map();
 
 const context = {
   SpreadsheetApp: {
+    ProtectionType: { RANGE: 'RANGE', SHEET: 'SHEET' },
     getActiveSpreadsheet: () => ss,
+    openById: (id) => (id === ss.getId() ? ss : null),
     flush: () => {},
-    getUi: () => ({ createMenu: () => ({ addItem: () => ({ addToUi: () => {} }) }) })
+    getUi: () => ({
+      createMenu: (title) => {
+        const menu = {
+          title,
+          items: [],
+          addItem(caption, handler) { this.items.push({ caption, handler }); return this; },
+          addSeparator() { this.items.push({ separator: true }); return this; },
+          addToUi() { this.rendered = true; return this; }
+        };
+        lastMenu.current = menu;
+        return menu;
+      }
+    })
+  },
+  ScriptApp: {
+    getProjectTriggers: () => scriptTriggers,
+    newTrigger: (handler) => {
+      const builder = {
+        timeBased() { return builder; },
+        inTimezone() { return builder; },
+        atHour() { return builder; },
+        everyDays() { return builder; },
+        create() {
+          const trigger = { getHandlerFunction: () => handler };
+          scriptTriggers.push(trigger);
+          return trigger;
+        }
+      };
+      return builder;
+    }
+  },
+  PropertiesService: {
+    getScriptProperties: () => ({
+      getProperty: (key) => (scriptProperties.has(key) ? scriptProperties.get(key) : null),
+      setProperty: (key, value) => { scriptProperties.set(key, String(value)); },
+      deleteProperty: (key) => { scriptProperties.delete(key); }
+    })
   },
   LockService: {
     getScriptLock: () => ({ tryLock: () => true, waitLock: () => {}, releaseLock: () => {} })
@@ -194,7 +328,16 @@ const context = {
     })
   },
   Utilities: {
-    getUuid: () => `uuid-${++uuidCounter}`
+    getUuid: () => `uuid-${++uuidCounter}`,
+    base64Decode: (text) => Buffer.from(text, 'base64'),
+    newBlob: (bytes, mimeType, name) => ({ bytes, mimeType, name })
+  },
+  DriveApp: {
+    Access: { ANYONE_WITH_LINK: 'anyone_with_link' },
+    Permission: { VIEW: 'view' },
+    getFolderById: () => receiptFolder,
+    getFoldersByName: () => ({ hasNext: () => true, next: () => receiptFolder }),
+    createFolder: () => receiptFolder
   },
   Logger: { log: (line) => logLines.push(line) },
   console
@@ -218,7 +361,7 @@ function ledgerRows() {
   if (!sheet) return [];
   const last = sheet.getLastRow();
   if (last < 2) return [];
-  return sheet.getRange(2, 1, last - 1, 9).getValues();
+  return sheet.getRange(2, 1, last - 1, 10).getValues();
 }
 
 /* ------------------------------------------------------------------ */
@@ -374,9 +517,10 @@ test('batch add appends once, mirrors the cell, and returns a snapshot', () => {
   assert.equal(res.mirror.ok, 2);
 });
 
-test('two purchases on one day leave one bullet line each in the notes cell', () => {
-  const notes = ss.getSheetByName('NOVEMBER 2026').getCell(36, 10);
-  assert.equal(notes, '• ₦1000: lunch\n• ₦500: suya');
+test('two purchases on one day leave one bullet line each in the cell note', () => {
+  const sheet = ss.getSheetByName('NOVEMBER 2026');
+  assert.equal(sheet.getNote(36, 2), '• ₦1000: lunch\n• ₦500: suya');
+  assert.equal(sheet.getCell(36, 10), '', 'the NOTES column is not used');
 });
 
 test('the ledger month column is written as text, not a date', () => {
@@ -421,10 +565,11 @@ test('adding to a day cell that holds a manual formula preserves the trail', () 
   assert.equal(cell, '=200+300');
 });
 
-test('notes land in column J, never in the income column', () => {
+test('notes are attached to the cell, never written into the income column', () => {
   const sheet = ss.getSheetByName('NOVEMBER 2026');
   assert.equal(sheet.getCell(8, 9), '', 'income column untouched');
-  assert.ok(String(sheet.getCell(8, 10)).includes('bread'), 'note written to J');
+  assert.ok(String(sheet.getNote(8, 2)).includes('bread'), 'note attached to B8');
+  assert.equal(sheet.getCell(8, 10), 'market', 'NOTES column left as it was');
 });
 
 test('a month without a tab is created from TEMPLATE', () => {
@@ -466,8 +611,8 @@ test('delete soft-deletes, recomputes the mirror cell, and returns a snapshot', 
   assert.equal(res.snapshot.totalSpent, 6600);
   const cell = ss.getSheetByName('NOVEMBER 2026').getCell(36, 2);
   assert.equal(cell, '=500', 'the mirror keeps the sibling purchase as a formula');
-  const notes = ss.getSheetByName('NOVEMBER 2026').getCell(36, 10);
-  assert.equal(notes, '• ₦500: suya');
+  const note = ss.getSheetByName('NOVEMBER 2026').getNote(36, 2);
+  assert.equal(note, '• ₦500: suya');
 });
 
 test('deleting the same id twice is safe', () => {
@@ -525,6 +670,55 @@ test('ping reports connectivity without writing', () => {
   assert.equal(ledgerRows().length, before);
 });
 
+console.log('Backend: receipts');
+
+test('an upload saves the image to Drive and returns a renderable link', () => {
+  const res = callPost({
+    action: 'upload',
+    base64: 'data:image/jpeg;base64,' + Buffer.from('fake-image-bytes').toString('base64'),
+    folderUrl: 'https://drive.google.com/drive/folders/abcdefghijklmnop',
+    filename: 'lunch.jpg'
+  });
+  assert.equal(res.status, 'success');
+  assert.equal(res.folder, 'Tally Receipts');
+  assert.equal(res.url, 'https://drive.google.com/uc?export=view&id=file-1');
+  assert.equal(driveFiles.length, 1);
+  assert.equal(driveFiles[0].name, 'lunch.jpg');
+  assert.equal(driveFiles[0].shared, 'anyone_with_link');
+});
+
+test('an entry keeps its receipt link through the ledger', () => {
+  const upload = callPost({
+    action: 'upload',
+    base64: 'data:image/jpeg;base64,' + Buffer.from('second-image').toString('base64')
+  });
+  const res = callPost({
+    action: 'add',
+    month: '2027-03',
+    entries: [{ id: 'tx_receipt', date: '2027-03-05', category: 'misc', amount: 50, note: 'with photo', receiptUrl: upload.url }]
+  });
+  const tx = res.snapshot.transactions.find((t) => t.id === 'tx_receipt');
+  assert.ok(tx, 'entry returned');
+  assert.equal(tx.receiptUrl, upload.url);
+});
+
+console.log('Backend: month tabs');
+
+test('rebuildMonthTab fixes a tab cloned from the previous month', () => {
+  const clone = ss.getSheetByName('NOVEMBER 2026').copyTo(ss);
+  clone.setName('JANUARY 2027');
+  assert.equal(clone.getCell(7, 1).getMonth(), 10, 'starts as a November copy');
+
+  const message = context.rebuildMonthTab('2027-01');
+  assert.match(message, /JANUARY 2027/);
+  assert.equal(clone.getCell(7, 1).getMonth(), 0, 'day 1 is January');
+  assert.equal(clone.getCell(7, 1).getDate(), 1);
+  assert.equal(clone.getCell(38, 1), 'TOTAL', '31-day month');
+  assert.equal(clone.getCell(2, 2), '=SUM(B7:B37)', 'food range includes day 31');
+  assert.equal(clone.getCell(2, 10), '=SUM(I7:I37)-H2');
+  assert.equal(clone.getCell(37, 8), '=SUM(B37:G37)', 'last day has a total formula');
+});
+
 console.log('Backend: malformed input');
 
 test('invalid JSON returns a JSON error, not an exception', () => {
@@ -536,6 +730,102 @@ test('unknown action is rejected', () => {
   const res = callPost({ action: 'drop_table' });
   assert.equal(res.status, 'error');
   assert.match(res.message, /Unknown action/);
+});
+
+console.log('Backend: closed-month locks');
+
+const currentKey = context.currentMonthKey();
+const monthTabKeys = context.monthTabs(ss).map((tab) => tab.key);
+const pastKeys = monthTabKeys.filter((key) => key < currentKey);
+const openKeys = monthTabKeys.filter((key) => key >= currentKey);
+
+function protectionOf(name) {
+  const protections = ss.getSheetByName(name).getProtections('SHEET');
+  return protections[0] || null;
+}
+
+test('every finished month is locked, the current and future months are not', () => {
+  assert.ok(pastKeys.length >= 2, `fixture should have past months, got ${pastKeys.join(',')}`);
+  context.lockPastMonths();
+  pastKeys.forEach((key) => {
+    const tab = context.findMonthSheet(ss, key);
+    const protection = protectionOf(tab.getName());
+    assert.ok(protection, `${tab.getName()} should be protected`);
+    assert.equal(protection.isWarningOnly(), false, `${tab.getName()} must be a hard lock`);
+    assert.equal(protection.getEditors().length, 0, `${tab.getName()} should have no editors but the owner`);
+    assert.match(protection.getDescription(), /Closed month/);
+  });
+  openKeys.forEach((key) => {
+    const tab = context.findMonthSheet(ss, key);
+    assert.equal(protectionOf(tab.getName()), null, `${tab.getName()} must stay editable`);
+  });
+});
+
+test('the ledger and TEMPLATE are never protected', () => {
+  assert.equal(protectionOf('TallyLog'), null);
+  assert.equal(protectionOf('TEMPLATE'), null);
+});
+
+test('re-running the lock is idempotent and reports what was already closed', () => {
+  const report = context.lockPastMonths();
+  assert.match(report, new RegExp(`Open month: ${context.monthLabel(currentKey)}`));
+  pastKeys.forEach((key) => {
+    const tab = context.findMonthSheet(ss, key);
+    assert.equal(tab.getProtections('SHEET').length, 1, `${tab.getName()} must keep one protection`);
+  });
+  assert.match(report, /Already locked/);
+});
+
+test('one daily trigger is installed, and only one', () => {
+  context.ensureMonthLockTrigger();
+  context.ensureMonthLockTrigger();
+  const handlers = scriptTriggers.map((trigger) => trigger.getHandlerFunction());
+  assert.deepEqual(handlers, ['lockPastMonths']);
+});
+
+test('a late entry into a locked month still reaches the ledger and the mirror', () => {
+  const lockedKey = pastKeys[0];
+  const tab = context.findMonthSheet(ss, lockedKey);
+  const before = ledgerRows().length;
+  const res = callPost({
+    action: 'add',
+    month: lockedKey,
+    entries: [{ id: `tx_late_${lockedKey}`, date: `${lockedKey}-01`, category: 'food', amount: 111, note: 'late capture' }]
+  });
+  assert.equal(res.status, 'success');
+  assert.equal(res.mirror.ok, 1, JSON.stringify(res.mirror));
+  assert.equal(ledgerRows().length, before + 1);
+  assert.ok(
+    String(tab.getCell(2, 2)).includes('111'),
+    `mirror cell should carry the amount, got ${tab.getCell(2, 2)}`
+  );
+});
+
+test('the daily trigger still finds the sheet with no window open', () => {
+  const open = context.SpreadsheetApp.getActiveSpreadsheet;
+  context.SpreadsheetApp.getActiveSpreadsheet = () => null;
+  try {
+    const report = context.lockPastMonths();
+    assert.match(report, /Open month/);
+    assert.match(report, /Already locked/);
+    assert.equal(scriptProperties.get('TALLY_SPREADSHEET_ID'), 'tally-test-sheet');
+  } finally {
+    context.SpreadsheetApp.getActiveSpreadsheet = open;
+  }
+});
+
+test('the menu offers the lock and an escape hatch, and unlock really unlocks', () => {
+  context.onOpen();
+  const menu = lastMenu.current;
+  const handlers = menu.items.filter((item) => item.handler).map((item) => item.handler);
+  assert.ok(handlers.includes('lockPastMonths'), handlers.join(','));
+  assert.ok(handlers.includes('unlockThisMonthTab'), handlers.join(','));
+
+  const tab = context.findMonthSheet(ss, pastKeys[0]);
+  ss.activeSheet = tab;
+  const message = context.unlockThisMonthTab();
+  assert.match(message, /Unlocked/);
+  assert.equal(tab.getProtections('SHEET').length, 0);
 });
 
 console.log(`\n${passed} passed, ${process.exitCode ? 'with failures' : '0 failed'}`);

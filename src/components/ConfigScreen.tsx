@@ -16,6 +16,7 @@ import {
   Info,
   Palette,
   Target,
+  FolderOpen,
 } from 'lucide-react';
 import { AppConfig, ThemeAccentId } from '../types';
 import { currentMonthKey, monthLabel, recentMonthKeys } from '../utils/dates';
@@ -43,6 +44,7 @@ export const ConfigScreen: React.FC<Props> = ({
 }) => {
   const [webhookInput, setWebhookInput] = useState(config.webhookUrl);
   const [sheetUrlInput, setSheetUrlInput] = useState(config.sheetUrl);
+  const [receiptFolderInput, setReceiptFolderInput] = useState(config.receiptFolder || '');
   const [testStatus, setTestStatus] = useState<{
     loading: boolean;
     success?: boolean;
@@ -76,6 +78,11 @@ export const ConfigScreen: React.FC<Props> = ({
   const handleSaveSheetUrl = (url: string) => {
     setSheetUrlInput(url);
     onUpdateConfig({ sheetUrl: url.trim() });
+  };
+
+  const handleSaveReceiptFolder = (value: string) => {
+    setReceiptFolderInput(value);
+    onUpdateConfig({ receiptFolder: value.trim() });
   };
 
   const handleThemeChange = (themeId: ThemeAccentId) => {
@@ -204,6 +211,26 @@ export const ConfigScreen: React.FC<Props> = ({
         />
         <p className="text-[11px] text-slate-500 mt-1">
           Used by the "Open in Google Sheets ↗" action in Stats tab.
+        </p>
+      </div>
+
+      {/* 2b. Receipt folder */}
+      <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-4 shadow-lg">
+        <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+          <FolderOpen className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
+          <span>Receipt Folder (Google Drive)</span>
+        </label>
+        <input
+          type="text"
+          value={receiptFolderInput}
+          onChange={(e) => handleSaveReceiptFolder(e.target.value)}
+          placeholder="https://drive.google.com/drive/folders/..."
+          className="w-full bg-slate-900/90 border border-slate-700 focus:border-slate-500 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition"
+        />
+        <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+          Open the Drive folder you want, copy its link, paste it here. Leave blank to use a folder
+          called <strong className="text-slate-300">Tally Receipts</strong> in My Drive. Photos are
+          uploaded when you save an entry and linked from the ledger.
         </p>
       </div>
 

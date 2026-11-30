@@ -20,6 +20,7 @@ import {
   CategoryId,
   ExpenseEntry,
   MonthSnapshot,
+  PendingEntry,
   StatsCardId,
   StatsCardLayoutItem,
 } from '../types';
@@ -56,6 +57,8 @@ interface Props {
   onSelectMonth: (month: string) => void;
   layout?: StatsCardLayoutItem[];
   onLayoutChange: (layout: StatsCardLayoutItem[]) => void;
+  pendingEntries?: PendingEntry[];
+  onDiscardPending?: (id?: string) => void;
 }
 
 const CATEGORY_COLORS: Record<CategoryId, { bg: string; text: string; hex: string }> = {
@@ -162,6 +165,8 @@ export const StatsScreen: React.FC<Props> = ({
   onSelectMonth,
   layout: layoutProp,
   onLayoutChange,
+  pendingEntries = [],
+  onDiscardPending,
 }) => {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [timeframe, setTimeframe] = useState<Timeframe>('Week');
@@ -764,6 +769,8 @@ export const StatsScreen: React.FC<Props> = ({
       <div key="recentFeed">
         <RecentTransactions
           transactions={monthTransactions}
+          pending={pendingEntries}
+          onDiscardPending={onDiscardPending}
           onDeleteTransaction={onDeleteTransaction}
           deletingId={deletingId}
           hapticEnabled={hapticEnabled}

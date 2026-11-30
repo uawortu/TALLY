@@ -94,6 +94,7 @@ function normaliseTransaction(raw: any, fallbackMonth: string): ExpenseEntry {
     day,
     month: raw.month || fallbackMonth,
     timestamp: Number(raw.timestamp) || 0,
+    receiptUrl: typeof raw.receiptUrl === 'string' ? raw.receiptUrl : '',
   };
 }
 
@@ -197,6 +198,7 @@ export async function sendEntries(
       amount: entry.amount,
       note: entry.note,
       month: entry.month,
+      receiptUrl: entry.receiptUrl || ''
     })),
   };
 
@@ -233,6 +235,43 @@ export async function ping(webhookUrl: string): Promise<{ monthTabs: number; led
     body: JSON.stringify({ action: 'ping' }),
   });
   return { monthTabs: Number(data.monthTabs) || 0, ledger: Boolean(data.ledger) };
+}
+
+export interface UploadResult {
+  url: string;
+  viewUrl: string;
+  id: string;
+  name: string;
+  folder: string;
+}
+
+/** Sends one compressed photo to Apps Script, which stores it in Drive. */
+export async function uploadReceipt(
+  webhookUrl: string,
+  base64: string,
+  folder: string | undefined,
+  filename?: string
+): Promise<UploadResult> {
+  const url = endpoint(webhookUrl);
+  const data = await request(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'upload',
+      base64,
+      folderUrl: folder || '',
+      filename: filename || `receipt-${Date.now()}.jpg`,
+    }),
+  });
+
+  if (!data.url) throw new ApiError('parse', 'The sheet saved the photo but returned no link.');
+  return {
+    url: String(data.url),
+    viewUrl: String(data.viewUrl || data.url),
+    id: String(data.id || ''),
+    name: String(data.name || filename || 'receipt'),
+    folder: String(data.folder || 'Drive'),
+  };
 }
 
 export function describeError(err: unknown): string {

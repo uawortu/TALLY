@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Check, Sparkles, Layers, AlertCircle, ArrowRight, Target } from 'lucide-react';
+import { Check, Sparkles, Layers, AlertCircle, ArrowRight, Target, Camera, X, ImageIcon, RefreshCw } from 'lucide-react';
 import { CategoryId, ExpenseEntry, NewExpenseEntry } from '../types';
 import { CATEGORIES, CATEGORY_MAP } from '../utils/categories';
 import { evaluateExpression, formatNaira } from '../utils/math';
@@ -8,6 +8,7 @@ import { playSuccessChime } from '../utils/sound';
 import { triggerSuccessHaptic, triggerLightHaptic, triggerErrorHaptic } from '../utils/haptics';
 import { sanitizeNote } from '../utils/formatNote';
 import { todayIso } from '../utils/dates';
+import { compressImageToThumbnail } from '../utils/imageCompressor';
 
 interface Props {
   onLogExpense: (entries: NewExpenseEntry[]) => Promise<{ ok: boolean; message?: string }>;
@@ -39,6 +40,8 @@ export const LogScreen: React.FC<Props> = ({
   const [amountStr, setAmountStr] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<CategoryId>('food');
   const [noteStr, setNoteStr] = useState<string>('');
+  const [receiptImage, setReceiptImage] = useState<string | null>(null);
+  const [isCompressingReceipt, setIsCompressingReceipt] = useState<boolean>(false);
   const [autoSplitEnabled, setAutoSplitEnabled] = useState<boolean>(true);
   const [justLogged, setJustLogged] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -47,6 +50,7 @@ export const LogScreen: React.FC<Props> = ({
 
   const amountInputRef = useRef<HTMLInputElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingIdsRef = useRef<string[]>([]);
 
   const activeCategories = CATEGORIES;
@@ -171,7 +175,31 @@ export const LogScreen: React.FC<Props> = ({
     setTimeout(() => setIsShaking(false), 500);
   };
 
-  // Receipt attachments were removed: the backend never stored them.
+  // Receipt photo is compressed in the browser, then uploaded straight to Drive.
+  const handleReceiptFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    triggerLightHaptic(hapticEnabled);
+    setIsCompressingReceipt(true);
+    setErrorMessage(null);
+
+    try {
+      const compressed = await compressImageToThumbnail(file, 1000, 0.7);
+      setReceiptImage(compressed);
+    } catch (err) {
+      console.error('Failed to process receipt photo', err);
+      triggerShake('Could not read that photo');
+    } finally {
+      setIsCompressingReceipt(false);
+    }
+  };
+
+  const handleRemoveReceipt = () => {
+    triggerLightHaptic(hapticEnabled);
+    setReceiptImage(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -199,7 +227,7 @@ export const LogScreen: React.FC<Props> = ({
 
     // Case 1: Multi-item auto-split batch logging
     if (isMultiItem && detectedSplitItems) {
-      entriesToCreate = detectedSplitItems.map((item) => ({
+      entriesToCreate = detectedSplitItems.map((item, index) => ({
         amount: item.amount,
         rawExpression: String(item.amount),
         category: item.category,
@@ -208,6 +236,7 @@ export const LogScreen: React.FC<Props> = ({
         date: activeIsoDate,
         day: activeDayValue,
         month: entryMonth,
+        receiptBase64: index === 0 ? receiptImage || undefined : undefined,
       }));
     } else {
       // Case 2: Standard single expense logging
@@ -234,6 +263,7 @@ export const LogScreen: React.FC<Props> = ({
           date: activeIsoDate,
           day: activeDayValue,
           month: entryMonth,
+          receiptBase64: receiptImage || undefined,
         },
       ];
     }
@@ -252,6 +282,7 @@ export const LogScreen: React.FC<Props> = ({
       noteStr,
       category: selectedCategory,
       dateMode: selectedDateMode,
+      receiptImage,
     };
 
     // Optimistic feedback, but the form is restored if the sheet does not confirm.
@@ -260,6 +291,8 @@ export const LogScreen: React.FC<Props> = ({
     setIsSubmitting(true);
     setAmountStr('');
     setNoteStr('');
+    setReceiptImage(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
     amountInputRef.current?.focus();
 
     const result = await onLogExpense(payload);
@@ -271,6 +304,7 @@ export const LogScreen: React.FC<Props> = ({
       setNoteStr(draft.noteStr);
       setSelectedCategory(draft.category);
       setSelectedDateMode(draft.dateMode);
+      setReceiptImage(draft.receiptImage);
       setErrorMessage(result.message || 'The sheet did not confirm the entry. Nothing was changed.');
       triggerErrorHaptic(hapticEnabled);
       return;
@@ -283,6 +317,15 @@ export const LogScreen: React.FC<Props> = ({
 
   return (
     <div className="w-full max-w-md mx-auto px-4 pb-24 pt-2">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={handleReceiptFileChange}
+      />
+
       {/* 1. Date Toggle: Horizontal pill toggle at top */}
       <div className="flex items-center justify-center mb-4">
         <div className="bg-[#1e293b]/90 p-1 rounded-2xl border border-slate-700/80 flex items-center shadow-inner w-full max-w-xs">
@@ -548,13 +591,58 @@ export const LogScreen: React.FC<Props> = ({
               }
             }}
             placeholder="e.g., shawarma and drink or 1200 shawarma, 300 keke"
-            className={`w-full bg-[#1e293b]/90 border rounded-xl pl-3.5 pr-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none transition shadow-sm ${
+            className={`w-full bg-[#1e293b]/90 border rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none transition shadow-sm ${
               isNoteEmpty && errorMessage
                 ? 'border-rose-500/80 ring-2 ring-rose-500/30'
                 : 'border-slate-700 focus:border-slate-500'
             }`}
           />
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerLightHaptic(hapticEnabled);
+              fileInputRef.current?.click();
+            }}
+            disabled={isCompressingReceipt}
+            className={`absolute right-2 p-1.5 rounded-lg transition cursor-pointer flex items-center justify-center ${
+              receiptImage
+                ? 'bg-cyan-500 text-slate-950 hover:bg-cyan-400 shadow-sm'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
+            }`}
+            title="Attach a receipt photo"
+          >
+            {isCompressingReceipt ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+          </button>
         </div>
+
+        {receiptImage && (
+          <div className="mt-2.5 flex items-center justify-between p-2 rounded-xl bg-slate-900/90 border border-cyan-500/40">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src={receiptImage}
+                alt="Receipt preview"
+                className="w-9 h-9 rounded-lg object-cover border border-cyan-500/50 shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <ImageIcon className="w-3 h-3 text-cyan-400" />
+                  <span className="text-xs font-semibold text-white">Receipt attached</span>
+                </div>
+                <p className="text-[10px] text-cyan-300 font-mono truncate">Uploads to Drive when you save</p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleRemoveReceipt}
+              className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+              title="Remove receipt"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Multi-Item Auto-Split Detection Card */}
         {isMultiItem && detectedSplitItems && (
@@ -608,9 +696,9 @@ export const LogScreen: React.FC<Props> = ({
         <button
           type="button"
           onClick={() => handleSubmit()}
-          disabled={isSubmitting}
+          disabled={isSubmitting || isCompressingReceipt}
           className={`w-full py-4 px-6 rounded-2xl font-bold text-base transition-all duration-200 flex items-center justify-center select-none touch-manipulation border shadow-lg ${
-            isNoteEmpty || isSubmitting
+            isNoteEmpty || isSubmitting || isCompressingReceipt
               ? 'cursor-not-allowed'
               : 'cursor-pointer active:scale-[0.98]'
           }`}

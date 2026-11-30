@@ -8,7 +8,7 @@
 
 import http from 'node:http';
 import assert from 'node:assert/strict';
-import { fetchSnapshot, sendEntries, deleteEntry, fetchAllMonths, ApiError } from '../src/utils/api.ts';
+import { fetchSnapshot, sendEntries, deleteEntry, fetchAllMonths, uploadReceipt, ApiError } from '../src/utils/api.ts';
 
 const snapshot = {
   month: '2026-11',
@@ -74,6 +74,18 @@ const server = http.createServer((req, res) => {
     }
     if (req.url?.startsWith('/delete')) {
       json({ status: 'success', deleted: 'a1', snapshot });
+      return;
+    }
+    if (req.url?.startsWith('/upload')) {
+      const payload = JSON.parse(body || '{}');
+      json({
+        status: 'success',
+        id: 'file-9',
+        name: payload.filename || 'receipt.jpg',
+        folder: 'Tally Receipts',
+        url: 'https://drive.google.com/uc?export=view&id=file-9',
+        viewUrl: 'https://drive.google.com/file/d/file-9/view',
+      });
       return;
     }
     if (req.url?.startsWith('/backend-error')) {
@@ -148,7 +160,7 @@ await test('follows the Apps Script 302 and still parses JSON', async () => {
 await test('logs a batch as one text/plain POST with stable ids', async () => {
   const before = requests.filter((r) => r.url.startsWith('/ok')).length;
   const result = await sendEntries(`${base}/ok`, '2026-11', [
-    { id: 'fixed-id', amount: 1000, category: 'food', categoryName: 'Food', note: 'lunch', date: '2026-11-30', day: 30, month: '2026-11' },
+    { id: 'fixed-id', amount: 1000, category: 'food', categoryName: 'Food', note: 'lunch', date: '2026-11-30', day: 30, month: '2026-11', receiptUrl: 'https://drive.google.com/uc?export=view&id=file-1' },
     { id: 'fixed-id-2', amount: 500, category: 'food', categoryName: 'Food', note: 'suya', date: '2026-11-30', day: 30, month: '2026-11' },
   ]);
 
@@ -159,6 +171,8 @@ await test('logs a batch as one text/plain POST with stable ids', async () => {
   assert.equal(payload.month, '2026-11');
   assert.equal(payload.entries.length, 2);
   assert.equal(payload.entries[0].id, 'fixed-id');
+  assert.equal(payload.entries[0].receiptUrl, 'https://drive.google.com/uc?export=view&id=file-1');
+  assert.equal(payload.entries[1].receiptUrl, '');
   assert.match(posts[0].contentType, /text\/plain/);
   assert.equal(posts[0].method, 'POST');
   assert.equal(result.accepted, 2);
@@ -204,6 +218,23 @@ await test('fetchAllMonths reads the ALL endpoint', async () => {
 
 await test('a missing webhook URL is a config error before any request', async () => {
   await expectApiError(() => fetchSnapshot('', '2026-11'), 'config', /Apps Script URL/);
+});
+
+await test('a receipt upload posts the image and the chosen folder', async () => {
+  const upload = await uploadReceipt(
+    `${base}/upload`,
+    'data:image/jpeg;base64,ZmFrZQ==',
+    'https://drive.google.com/drive/folders/abc123456789',
+    'lunch.jpg'
+  );
+  const post = [...requests].reverse().find((r) => r.url.startsWith('/upload'));
+  assert.ok(post, 'upload request recorded');
+  const payload = JSON.parse(post!.body);
+  assert.equal(payload.action, 'upload');
+  assert.equal(payload.folderUrl, 'https://drive.google.com/drive/folders/abc123456789');
+  assert.equal(payload.filename, 'lunch.jpg');
+  assert.match(upload.url, /uc\?export=view/);
+  assert.equal(upload.folder, 'Tally Receipts');
 });
 
 server.close();

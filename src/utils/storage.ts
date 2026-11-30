@@ -1,4 +1,4 @@
-import { AppConfig, ExpenseEntry, StatsCardLayoutItem } from '../types';
+import { AppConfig, ExpenseEntry, NewExpenseEntry, PendingEntry, StatsCardLayoutItem } from '../types';
 import { coerceMonthKey, currentMonthKey, isValidMonthKey } from './dates';
 import { sanitizeNote } from './formatNote';
 
@@ -90,6 +90,53 @@ export function saveConfig(config: AppConfig): void {
 export function activeMonthKey(targetMonth: string): string {
   if (targetMonth && targetMonth !== 'AUTO' && isValidMonthKey(targetMonth)) return targetMonth;
   return currentMonthKey();
+}
+
+/* ------------------------------------------------------------------ */
+/* Offline outbox                                                      */
+/* ------------------------------------------------------------------ */
+
+const OUTBOX_KEY = 'nairatrack_outbox';
+const OUTBOX_LIMIT = 200;
+
+export function loadOutbox(): PendingEntry[] {
+  try {
+    const raw = localStorage.getItem(OUTBOX_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry) => entry && entry.id && entry.amount > 0 && entry.date && entry.month);
+  } catch {
+    return [];
+  }
+}
+
+export function saveOutbox(entries: PendingEntry[]): void {
+  try {
+    localStorage.setItem(OUTBOX_KEY, JSON.stringify(entries.slice(-OUTBOX_LIMIT)));
+  } catch (err) {
+    console.error('Could not save the offline outbox', err);
+  }
+}
+
+/** Adds entries, keeping one row per id so a retry cannot duplicate. */
+export function addToOutbox(entries: NewExpenseEntry[]): PendingEntry[] {
+  const current = loadOutbox();
+  const byId = new Map(current.map((entry) => [entry.id, entry]));
+  entries.forEach((entry) => {
+    const id = entry.id || `offline_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    byId.set(id, { ...entry, id, queuedAt: Date.now() });
+  });
+  const merged = Array.from(byId.values()).sort((a, b) => a.queuedAt - b.queuedAt);
+  saveOutbox(merged);
+  return merged;
+}
+
+export function removeFromOutbox(ids: string[]): PendingEntry[] {
+  const drop = new Set(ids);
+  const remaining = loadOutbox().filter((entry) => !drop.has(entry.id || ''));
+  saveOutbox(remaining);
+  return remaining;
 }
 
 /**

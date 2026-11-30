@@ -33,6 +33,7 @@ export interface ExpenseEntry {
   day: number;
   month: string; // YYYY-MM
   timestamp: number;
+  receiptUrl?: string;
 }
 
 /** A transaction as the log screen produces it, before the server assigns an id. */
@@ -46,6 +47,13 @@ export interface NewExpenseEntry {
   date: string; // YYYY-MM-DD
   day: number;
   month: string; // YYYY-MM
+  receiptBase64?: string;
+  receiptUrl?: string;
+}
+
+/** An entry waiting in the local outbox for a connection. */
+export interface PendingEntry extends NewExpenseEntry {
+  queuedAt: number;
 }
 
 export interface ParsedSplitItem {
@@ -105,4 +113,5 @@ export interface AppConfig {
   customEmojis?: Partial<Record<CategoryId, string>>;
   dailyBudget?: number;
   statsLayout?: StatsCardLayoutItem[];
+  receiptFolder?: string; // Drive folder link or id; empty = "Tally Receipts"
 }
