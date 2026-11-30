@@ -22,46 +22,36 @@ export interface CategoryDef {
   keywords: string[];
 }
 
+/** A transaction as it comes back from the sheet. */
 export interface ExpenseEntry {
   id: string;
+  amount: number;
+  category: CategoryId;
+  categoryName: string;
+  note: string;
+  date: string; // YYYY-MM-DD
+  day: number;
+  month: string; // YYYY-MM
+  timestamp: number;
+}
+
+/** A transaction as the log screen produces it, before the server assigns an id. */
+export interface NewExpenseEntry {
+  id?: string;
   amount: number;
   rawExpression?: string;
   category: CategoryId;
   categoryName: string;
   note: string;
-  receiptBase64?: string;
-  date: string; // ISO date string YYYY-MM-DD
-  day?: string | number; // e.g. "27" or "2026-09-27"
-  timestamp: number;
-  month: string; // e.g. "SEPTEMBER", "OCTOBER"
-  synced: boolean;
-  syncError?: string;
-}
-
-export interface SyncQueueItem {
-  id: string;
-  entry: ExpenseEntry;
-  retryCount: number;
-  lastAttempt?: number;
-  error?: string;
-}
-
-export interface AppConfig {
-  webhookUrl: string;
-  sheetUrl: string;
-  targetMonth: string; // "AUTO" or specific month name like "SEPTEMBER"
-  soundEnabled: boolean;
-  hapticEnabled: boolean;
-  themeAccent: ThemeAccentId;
-  customEmojis?: Partial<Record<CategoryId, string>>;
-  dailyBudget?: number; // Daily spend target in Naira (0 or undefined = disabled)
+  date: string; // YYYY-MM-DD
+  day: number;
+  month: string; // YYYY-MM
 }
 
 export interface ParsedSplitItem {
   amount: number;
   category: CategoryId;
   note: string;
-  receiptBase64?: string;
 }
 
 export interface SheetBudget {
@@ -72,16 +62,30 @@ export interface SheetBudget {
   misc?: number;
   electricity?: number;
   pos?: number;
-  remaining?: number;
-  savingsGoal?: number;
 }
 
-export interface SheetTotals {
-  month: string;
+export interface MonthSnapshot {
+  month: string; // YYYY-MM
+  label: string; // NOVEMBER 2026
   totalSpent: number;
   breakdown: Record<string, number>;
-  lastSynced?: number;
-  budget?: SheetBudget;
+  budget?: SheetBudget | null;
+  transactions: ExpenseEntry[];
+  fetchedAt: string;
+  warnings: string[];
+}
+
+export interface MonthSummary {
+  month: string;
+  label: string;
+  totalSpent: number;
+  breakdown: Record<string, number>;
+}
+
+export interface AllMonthsData {
+  months: MonthSummary[];
+  transactions: ExpenseEntry[];
+  fetchedAt: number;
 }
 
 export type StatsCardId = 'totalSpend' | 'scoreChart' | 'categoryBreakdown' | 'recentFeed';
@@ -91,3 +95,14 @@ export interface StatsCardLayoutItem {
   visible: boolean;
 }
 
+export interface AppConfig {
+  webhookUrl: string;
+  sheetUrl: string;
+  targetMonth: string; // 'AUTO' or 'YYYY-MM'
+  soundEnabled: boolean;
+  hapticEnabled: boolean;
+  themeAccent: ThemeAccentId;
+  customEmojis?: Partial<Record<CategoryId, string>>;
+  dailyBudget?: number;
+  statsLayout?: StatsCardLayoutItem[];
+}

@@ -7,14 +7,12 @@ export type TabType = 'log' | 'stats' | 'config';
 interface Props {
   activeTab: TabType;
   onChangeTab: (tab: TabType) => void;
-  pendingCount: number;
   hapticEnabled: boolean;
 }
 
 export const BottomNav: React.FC<Props> = ({
   activeTab,
   onChangeTab,
-  pendingCount,
   hapticEnabled,
 }) => {
   const handleTabClick = (tab: TabType) => {
@@ -69,11 +67,6 @@ export const BottomNav: React.FC<Props> = ({
 
               <div className="relative mb-0.5">
                 {tab.icon}
-                {tab.id === 'config' && pendingCount > 0 && (
-                  <span className="absolute -top-1.5 -right-2.5 bg-amber-500 text-slate-950 font-bold text-[10px] w-4 h-4 rounded-full flex items-center justify-center animate-pulse">
-                    {pendingCount > 9 ? '9+' : pendingCount}
-                  </span>
-                )}
               </div>
 
               <span

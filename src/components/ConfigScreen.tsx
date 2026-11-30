@@ -12,15 +12,14 @@ import {
   Copy,
   Check,
   ChevronDown,
-  ChevronUp,
   FileSpreadsheet,
   Info,
   Palette,
   Target,
 } from 'lucide-react';
-import { AppConfig, SyncQueueItem, ThemeAccentId } from '../types';
-import { MONTH_NAMES, getCurrentMonthName } from '../utils/storage';
-import { testWebhookConnection } from '../utils/sync';
+import { AppConfig, ThemeAccentId } from '../types';
+import { currentMonthKey, monthLabel, recentMonthKeys } from '../utils/dates';
+import { ping, describeError } from '../utils/api';
 import { THEME_ACCENTS, applyThemeAccent } from '../utils/theme';
 import { triggerLightHaptic, triggerSuccessHaptic, triggerErrorHaptic } from '../utils/haptics';
 import { playSuccessChime } from '../utils/sound';
@@ -30,19 +29,17 @@ import { PWAInstallButton } from './PWAInstallButton';
 interface Props {
   config: AppConfig;
   onUpdateConfig: (updated: Partial<AppConfig>) => void;
-  syncQueue: SyncQueueItem[];
-  onManualFlushQueue: () => Promise<void>;
-  onClearQueue: () => void;
-  isSyncing: boolean;
+  lastSynced: string | null;
+  snapshotError: string | null;
+  monthCount: number | null;
 }
 
 export const ConfigScreen: React.FC<Props> = ({
   config,
   onUpdateConfig,
-  syncQueue,
-  onManualFlushQueue,
-  onClearQueue,
-  isSyncing,
+  lastSynced,
+  snapshotError,
+  monthCount,
 }) => {
   const [webhookInput, setWebhookInput] = useState(config.webhookUrl);
   const [sheetUrlInput, setSheetUrlInput] = useState(config.sheetUrl);
@@ -54,12 +51,12 @@ export const ConfigScreen: React.FC<Props> = ({
 
   const [showScriptModal, setShowScriptModal] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
-  const [showQueueDetails, setShowQueueDetails] = useState(false);
   const [dailyBudgetInput, setDailyBudgetInput] = useState<string>(
     config.dailyBudget && config.dailyBudget > 0 ? String(config.dailyBudget) : ''
   );
 
-  const currentMonthUpper = getCurrentMonthName();
+  const currentMonth = currentMonthKey();
+  const monthOptions = recentMonthKeys(24);
 
   const handleSaveDailyBudget = (valStr: string) => {
     setDailyBudgetInput(valStr);
@@ -100,23 +97,18 @@ export const ConfigScreen: React.FC<Props> = ({
     }
 
     setTestStatus({ loading: true });
-    const result = await testWebhookConnection(webhookInput.trim());
-
-    if (result.success) {
+    try {
+      const result = await ping(webhookInput.trim());
       triggerSuccessHaptic(config.hapticEnabled);
       playSuccessChime(config.soundEnabled);
       setTestStatus({
         loading: false,
         success: true,
-        message: result.message,
+        message: `Connected — ${result.monthTabs} month tab${result.monthTabs === 1 ? '' : 's'}, ledger ${result.ledger ? 'ready' : 'missing (run backfillLedger)'}`,
       });
-    } else {
+    } catch (err) {
       triggerErrorHaptic(config.hapticEnabled);
-      setTestStatus({
-        loading: false,
-        success: false,
-        message: result.message,
-      });
+      setTestStatus({ loading: false, success: false, message: describeError(err) });
     }
   };
 
@@ -261,7 +253,7 @@ export const ConfigScreen: React.FC<Props> = ({
               <span>Target Month</span>
             </label>
             <span className="text-[11px] text-slate-400 font-mono">
-              Auto: <strong style={{ color: 'var(--accent-color)' }}>{currentMonthUpper}</strong>
+              Auto: <strong style={{ color: 'var(--accent-color)' }}>{monthLabel(currentMonth)}</strong>
             </span>
           </div>
 
@@ -274,10 +266,10 @@ export const ConfigScreen: React.FC<Props> = ({
               }}
               className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-semibold text-white focus:outline-none transition appearance-none cursor-pointer pr-8"
             >
-              <option value="AUTO">CURRENT MONTH (AUTO: {currentMonthUpper})</option>
-              {MONTH_NAMES.map((m) => (
-                <option key={m} value={m}>
-                  {m}
+              <option value="AUTO">CURRENT MONTH (AUTO: {monthLabel(currentMonth)})</option>
+              {monthOptions.map((key) => (
+                <option key={key} value={key}>
+                  {monthLabel(key)}
                 </option>
               ))}
             </select>
@@ -402,88 +394,49 @@ export const ConfigScreen: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 5. Offline Sync Queue Status */}
+      {/* 5. Connection status */}
       <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-4 shadow-lg">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
             <Cloud className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
-            <span>Offline Sync Queue</span>
+            <span>Sheet Status</span>
           </h2>
           <span
             className={`text-xs font-semibold px-2 py-0.5 rounded-full font-mono ${
-              syncQueue.length === 0
+              snapshotError
+                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                : lastSynced
                 ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                : 'bg-slate-700/40 text-slate-300 border border-slate-600'
             }`}
           >
-            {syncQueue.length === 0
-              ? 'All synchronized'
-              : `${syncQueue.length} item${syncQueue.length > 1 ? 's' : ''} pending`}
+            {snapshotError ? 'Error' : lastSynced ? 'Synced' : 'Not loaded'}
           </span>
         </div>
 
-        <p className="text-xs text-slate-400 mb-3">
-          Entries logged while offline or without network are preserved locally and automatically flush when back online.
+        <div className="space-y-1.5 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-slate-400">Last read from the sheet</span>
+            <span className="font-mono text-slate-200">
+              {lastSynced ? new Date(lastSynced).toLocaleString() : '—'}
+            </span>
+          </div>
+          {monthCount !== null && (
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Months in the ledger</span>
+              <span className="font-mono text-slate-200">{monthCount}</span>
+            </div>
+          )}
+          {snapshotError && (
+            <p className="text-[11px] text-rose-300 font-mono pt-1">{snapshotError}</p>
+          )}
+        </div>
+
+        <p className="text-[11px] text-slate-400 mt-3 leading-relaxed">
+          The app keeps no copy of your transactions. Every number on screen comes from the
+          {' '}<strong className="text-slate-300">TallyLog</strong> tab, read fresh each time. There is no offline
+          queue: if the sheet cannot be reached, logging is paused and nothing is invented.
         </p>
-
-        {syncQueue.length > 0 && (
-          <div className="flex items-center gap-2 mb-3">
-            <button
-              type="button"
-              onClick={onManualFlushQueue}
-              disabled={isSyncing}
-              className="flex-1 py-2 px-3 rounded-xl text-white text-xs font-semibold transition flex items-center justify-center gap-1.5 disabled:opacity-50 shadow-md cursor-pointer"
-              style={{ backgroundColor: 'var(--accent-color)' }}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>{isSyncing ? 'Flushing Queue...' : 'Sync Pending Items Now'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onClearQueue}
-              className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-red-500/20 text-slate-400 hover:text-red-300 border border-slate-700 text-xs font-medium transition cursor-pointer"
-            >
-              Clear
-            </button>
-          </div>
-        )}
-
-        {syncQueue.length > 0 && (
-          <div>
-            <button
-              type="button"
-              onClick={() => setShowQueueDetails(!showQueueDetails)}
-              className="text-[11px] text-slate-400 hover:text-slate-200 flex items-center gap-1 cursor-pointer"
-            >
-              <span>{showQueueDetails ? 'Hide pending items' : 'View pending items'}</span>
-              {showQueueDetails ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-            </button>
-
-            {showQueueDetails && (
-              <div className="mt-2 space-y-1.5 max-h-40 overflow-y-auto pr-1">
-                {syncQueue.map((item) => (
-                  <div
-                    key={item.id}
-                    className="p-2 rounded-lg bg-slate-900/80 border border-slate-700 text-xs flex items-center justify-between"
-                  >
-                    <div>
-                      <span className="font-semibold text-slate-200">
-                        {item.entry.categoryName}
-                      </span>
-                      <span className="text-slate-400 ml-1.5 text-[11px]">
-                        ({item.entry.note || item.entry.date})
-                      </span>
-                    </div>
-                    <span className="font-mono font-bold" style={{ color: 'var(--accent-color)' }}>
-                      ₦{item.entry.amount}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       {/* 6. PWA Homescreen Install Card */}
@@ -544,6 +497,10 @@ export const ConfigScreen: React.FC<Props> = ({
                   Ensure Execute as: <strong>Me</strong> and Who has access: <strong>Anyone</strong>.
                 </li>
                 <li>Click <strong>Deploy</strong>, copy the Web app URL, and paste it into Tally!</li>
+                <li>
+                  In the Apps Script editor, run <strong>backfillLedger</strong> once. It imports every
+                  month tab into a new <strong>TallyLog</strong> sheet. Safe to run again later.
+                </li>
               </ol>
             </div>
 

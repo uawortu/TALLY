@@ -1,20 +1,16 @@
-import { AppConfig, ExpenseEntry, SyncQueueItem, SheetTotals } from '../types';
+import { AppConfig, ExpenseEntry, StatsCardLayoutItem } from '../types';
+import { coerceMonthKey, currentMonthKey, isValidMonthKey } from './dates';
 import { sanitizeNote } from './formatNote';
 
 const CONFIG_KEY = 'nairatrack_config';
-const TRANSACTIONS_KEY = 'nairatrack_transactions';
-const QUEUE_KEY = 'nairatrack_sync_queue';
-const SHEET_TOTALS_KEY = 'nairatrack_sheet_totals';
-
-export const MONTH_NAMES = [
-  'JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE',
-  'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'
+const LEGACY_LAYOUT_KEY = 'nairatrack_stats_layout';
+const LEGACY_TRANSACTIONS_KEY = 'nairatrack_transactions';
+const LEGACY_BACKUP_KEY = 'nairatrack_legacy_transactions';
+const LEGACY_DROP_KEYS = [
+  'nairatrack_sync_queue',
+  'nairatrack_sheet_totals',
+  'nairatrack_sheet_totals_map',
 ];
-
-export function getCurrentMonthName(): string {
-  const now = new Date();
-  return MONTH_NAMES[now.getMonth()];
-}
 
 export function getDefaultConfig(): AppConfig {
   return {
@@ -26,113 +22,89 @@ export function getDefaultConfig(): AppConfig {
     themeAccent: 'emerald',
     customEmojis: {},
     dailyBudget: 0,
+    statsLayout: undefined,
   };
 }
 
-export function loadConfig(): AppConfig {
+function readJson(key: string): unknown {
   try {
-    const raw = localStorage.getItem(CONFIG_KEY);
-    if (!raw) return getDefaultConfig();
-    return { ...getDefaultConfig(), ...JSON.parse(raw) };
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
   } catch {
-    return getDefaultConfig();
+    return null;
   }
+}
+
+/**
+ * One-time tidy-up after the old five-store design. Transactions and the queue
+ * are archived under a single backup key (the sheet is now the source of truth),
+ * and the obsolete totals caches are dropped.
+ */
+function migrateLegacyStorage(): void {
+  try {
+    const legacyTransactions = localStorage.getItem(LEGACY_TRANSACTIONS_KEY);
+    if (legacyTransactions && !localStorage.getItem(LEGACY_BACKUP_KEY)) {
+      localStorage.setItem(LEGACY_BACKUP_KEY, legacyTransactions);
+    }
+    localStorage.removeItem(LEGACY_TRANSACTIONS_KEY);
+    LEGACY_DROP_KEYS.forEach((key) => localStorage.removeItem(key));
+  } catch (err) {
+    console.warn('Could not archive legacy local data', err);
+  }
+}
+
+export function loadConfig(): AppConfig {
+  migrateLegacyStorage();
+
+  const defaults = getDefaultConfig();
+  const stored = readJson(CONFIG_KEY) as Partial<AppConfig> | null;
+  const config: AppConfig = { ...defaults, ...(stored || {}) };
+
+  // Month names ("SEPTEMBER") become year-month keys ("2026-09"); anything
+  // unrecognisable falls back to AUTO rather than silently showing the wrong tab.
+  if (config.targetMonth !== 'AUTO') {
+    const coerced = coerceMonthKey(config.targetMonth);
+    config.targetMonth = coerced && isValidMonthKey(coerced) ? coerced : 'AUTO';
+  }
+
+  // The dashboard layout used to live in its own key.
+  if (!config.statsLayout) {
+    const legacyLayout = readJson(LEGACY_LAYOUT_KEY) as StatsCardLayoutItem[] | null;
+    if (Array.isArray(legacyLayout) && legacyLayout.length > 0) {
+      config.statsLayout = legacyLayout;
+    }
+    localStorage.removeItem(LEGACY_LAYOUT_KEY);
+  }
+
+  return config;
 }
 
 export function saveConfig(config: AppConfig): void {
   try {
     localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
   } catch (err) {
-    console.error('Failed to save config to localStorage', err);
+    console.error('Failed to save config', err);
   }
 }
 
-export function loadTransactions(): ExpenseEntry[] {
-  try {
-    const raw = localStorage.getItem(TRANSACTIONS_KEY);
-    if (!raw) {
-      return [];
-    }
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return [];
-    }
-
-    // Clean existing fake or mock transactions containing "tx_seed"
-    const cleaned = parsed.filter((t: ExpenseEntry) => {
-      const isSeedId = typeof t.id === 'string' && t.id.includes('tx_seed');
-      const isSeedNote =
-        typeof t.note === 'string' &&
-        (t.note.toLowerCase().includes('chicken republic') ||
-          t.note.toLowerCase().includes('keke to ikeja') ||
-          t.note.toLowerCase().includes('prepaid meter top-up'));
-      return !isSeedId && !isSeedNote;
-    });
-
-    if (cleaned.length !== parsed.length) {
-      saveTransactions(cleaned);
-    }
-
-    return cleaned;
-  } catch {
-    return [];
-  }
-}
-
-export function saveTransactions(transactions: ExpenseEntry[]): void {
-  try {
-    localStorage.setItem(TRANSACTIONS_KEY, JSON.stringify(transactions));
-  } catch (err) {
-    console.error('Failed to save transactions to localStorage', err);
-  }
-}
-
-export function loadSyncQueue(): SyncQueueItem[] {
-  try {
-    const raw = localStorage.getItem(QUEUE_KEY);
-    if (!raw) return [];
-    const parsed: SyncQueueItem[] = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-
-    const cleaned = parsed.filter(
-      (item) => !item.id?.includes('tx_seed') && !item.entry?.id?.includes('tx_seed')
-    );
-    if (cleaned.length !== parsed.length) {
-      saveSyncQueue(cleaned);
-    }
-    return cleaned;
-  } catch {
-    return [];
-  }
-}
-
-export function saveSyncQueue(queue: SyncQueueItem[]): void {
-  try {
-    localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
-  } catch (err) {
-    console.error('Failed to save queue to localStorage', err);
-  }
+export function activeMonthKey(targetMonth: string): string {
+  if (targetMonth && targetMonth !== 'AUTO' && isValidMonthKey(targetMonth)) return targetMonth;
+  return currentMonthKey();
 }
 
 /**
- * Generates and triggers download of a clean CSV file containing all logged transactions.
- * Columns: Date, Category, Amount (₦), Note, Timestamp
+ * Downloads the ledger as CSV. Uses ISO dates so the file sorts correctly.
  */
 export function exportTransactionsToCSV(transactions: ExpenseEntry[]): void {
   if (typeof window === 'undefined') return;
 
-  const headers = ['Date', 'Category', 'Amount (₦)', 'Note', 'Timestamp'];
-
+  const headers = ['Date', 'Month', 'Category', 'Amount (NGN)', 'Note', 'Id'];
   const rows = transactions.map((t) => {
-    const date = t.date || '';
     const category = t.categoryName || t.category;
     const amount = t.amount;
-    // Escape quotes and commas in notes
     const cleanNote = sanitizeNote(t.note || '');
     const escapedNote = `"${cleanNote.replace(/"/g, '""')}"`;
-    const timestamp = new Date(t.timestamp).toISOString();
-
-    return [date, category, amount, escapedNote, timestamp].join(',');
+    return [t.date, t.month, category, amount, escapedNote, t.id].join(',');
   });
 
   const csvContent = [headers.join(','), ...rows].join('\r\n');
@@ -141,77 +113,9 @@ export function exportTransactionsToCSV(transactions: ExpenseEntry[]): void {
 
   const link = document.createElement('a');
   link.setAttribute('href', url);
-  const nowStr = new Date().toISOString().split('T')[0];
-  link.setAttribute('download', `tally-expenses-${nowStr}.csv`);
+  link.setAttribute('download', `tally-expenses-${currentMonthKey()}.csv`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
 }
-
-export function normalizeMonthName(rawMonth?: string | null): string {
-  if (!rawMonth) return '';
-  const clean = rawMonth.trim().toUpperCase();
-  for (let i = 0; i < MONTH_NAMES.length; i++) {
-    const m = MONTH_NAMES[i];
-    if (clean === m || clean.startsWith(m.substring(0, 3)) || m.startsWith(clean.substring(0, 3))) {
-      return m;
-    }
-  }
-  return clean;
-}
-
-const SHEET_TOTALS_MAP_KEY = 'nairatrack_sheet_totals_map';
-
-export function loadSheetTotalsMap(): Record<string, SheetTotals> {
-  try {
-    const raw = localStorage.getItem(SHEET_TOTALS_MAP_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw);
-  } catch {
-    return {};
-  }
-}
-
-export function loadSheetTotals(month?: string): SheetTotals | null {
-  try {
-    const cleanMonth = !month || month === 'AUTO'
-      ? getCurrentMonthName()
-      : normalizeMonthName(month);
-
-    const map = loadSheetTotalsMap();
-    if (map[cleanMonth]) {
-      return map[cleanMonth];
-    }
-
-    const raw = localStorage.getItem(SHEET_TOTALS_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || !parsed.month) return null;
-
-    if (normalizeMonthName(parsed.month) === cleanMonth) {
-      return parsed;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export function saveSheetTotals(totals: SheetTotals | null): void {
-  try {
-    if (!totals) {
-      localStorage.removeItem(SHEET_TOTALS_KEY);
-    } else {
-      const cleanMonth = totals.month ? normalizeMonthName(totals.month) : getCurrentMonthName();
-      const normalizedTotals: SheetTotals = { ...totals, month: cleanMonth };
-      localStorage.setItem(SHEET_TOTALS_KEY, JSON.stringify(normalizedTotals));
-      const map = loadSheetTotalsMap();
-      map[cleanMonth] = normalizedTotals;
-      localStorage.setItem(SHEET_TOTALS_MAP_KEY, JSON.stringify(map));
-    }
-  } catch (err) {
-    console.error('Failed to save sheet totals', err);
-  }
-}
-
