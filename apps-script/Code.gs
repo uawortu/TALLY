@@ -656,7 +656,17 @@ function createFirstHalf2027() {
 
 /** Asks for a YYYY-MM month and rebuilds that tab's dates and formulas. */
 function repairMonthTabPrompt() {
-  var ui = SpreadsheetApp.getUi();
+  var ui = null;
+  try { ui = SpreadsheetApp.getUi(); } catch (e) { ui = null; }
+
+  // Running from the Apps Script editor has no UI; rebuild the current month
+  // instead so the same button still does something useful.
+  if (!ui || typeof ui.prompt !== 'function') {
+    var fallback = rebuildCurrentMonthTab();
+    Logger.log('No prompt available in this context. ' + fallback);
+    return fallback;
+  }
+
   var answer = ui.prompt(
     'Rebuild a month tab',
     'Type the month as YYYY-MM (for example 2026-12):',
