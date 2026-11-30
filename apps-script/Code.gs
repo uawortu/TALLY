@@ -608,17 +608,52 @@ function ensureMonthTab(ss, key) {
 }
 
 /**
- * Rewrites an existing month tab's dates, ranges and formulas without touching
- * its formatting. Use it after a hand-made copy (e.g. a tab cloned from the
- * previous month still carries last month's dates).
+ * Rebuilds an existing month tab's dates, ranges and formulas without touching
+ * its formatting, then replays the ledger into it so nothing logged through the
+ * app is lost.
  */
 function rebuildMonthTab(key) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = findMonthSheet(ss, key);
   if (!sheet) return 'No tab for ' + monthLabel(key);
   populateMonthTab(ss, sheet, key);
+  var restored = replayLedgerIntoMonth(ss, key);
   SpreadsheetApp.flush();
-  return 'Rebuilt ' + sheet.getName() + ' (' + daysInMonthFor(key) + ' days)';
+  return 'Rebuilt ' + sheet.getName() + ' (' + daysInMonthFor(key) + ' days, ' + restored + ' ledger cell(s) restored)';
+}
+
+/**
+ * Writes every ledger entry for one month back into its mirror cells: the
+ * formula trail and the bullet notes. Used after a rebuild.
+ */
+function replayLedgerIntoMonth(ss, key) {
+  var sheet = findMonthSheet(ss, key);
+  if (!sheet) return 0;
+  var layout = detectLayout(sheet);
+  if (!layout) return 0;
+
+  var ledger = readLedger(ss);
+  var cells = {};
+  ledger.forEach(function (entry) {
+    if (entry.deleted || entry.month !== key) return;
+    var mapKey = entry.day + ':' + entry.category;
+    if (!cells[mapKey]) cells[mapKey] = { day: entry.day, category: entry.category, amounts: [], notes: [] };
+    cells[mapKey].amounts.push(entry.amount);
+    if (entry.note) cells[mapKey].notes.push(noteLine(entry.amount, entry.note));
+  });
+
+  var written = 0;
+  Object.keys(cells).forEach(function (mapKey) {
+    var cell = cells[mapKey];
+    var row = findDayRow(sheet, layout, cell.day);
+    var col = layout.cols[cell.category];
+    if (!row || !col) return;
+    var range = sheet.getRange(row, col);
+    range.setValue('=' + cell.amounts.join('+'));
+    if (cell.notes.length) range.setNote(cell.notes.join('\n'));
+    written++;
+  });
+  return written;
 }
 
 function rebuildCurrentMonthTab() {

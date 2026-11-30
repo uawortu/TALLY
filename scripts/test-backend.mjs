@@ -634,6 +634,15 @@ test('deleting an unknown id is an explicit error', () => {
   assert.match(res.message, /not found/i);
 });
 
+test('rebuilding a month keeps the ledger entries in the cells', () => {
+  const message = context.rebuildMonthTab('2026-11');
+  assert.match(message, /ledger cell\(s\) restored/);
+  const sheet = ss.getSheetByName('NOVEMBER 2026');
+  assert.equal(sheet.getCell(36, 2), '=500', 'day 30 food rebuilt from the ledger');
+  assert.equal(sheet.getNote(36, 2), '• ₦500: suya');
+  assert.equal(context.buildSnapshot(ss, '2026-11').totalSpent, 6600);
+});
+
 console.log('Backend: reads');
 
 test('GET month returns only that month and the right total', () => {
