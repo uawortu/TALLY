@@ -91,6 +91,9 @@ class FakeRange {
     return this;
   }
 
+  getMergedRanges() { return []; }
+  breakApart() { return this; }
+
   copyTo() { return this; }
 }
 
@@ -733,6 +736,27 @@ test('rebuildMonthTab fixes a tab cloned from the previous month', () => {
   assert.equal(clone.getCell(2, 2), '=SUM(B7:B37)', 'food range includes day 31');
   assert.equal(clone.getCell(2, 10), '=SUM(I7:I37)-H2');
   assert.equal(clone.getCell(37, 8), '=SUM(B37:G37)', 'last day has a total formula');
+});
+
+test('a 28-day month has exactly one TOTAL row', () => {
+  context.createMonthsFrom('2027-02', 1);
+  const february = ss.getSheetByName('FEBRUARY 2027');
+  assert.ok(february, 'FEBRUARY 2027 created');
+  assert.equal(february.getCell(35, 1), 'TOTAL', 'TOTAL at row 35');
+  assert.equal(february.getCell(38, 1), '', 'no leftover TOTAL at row 38');
+  assert.equal(february.getCell(34, 1).getDate(), 28, 'last day is the 28th');
+});
+
+test('createTemplateTab builds a 31-day pattern with no leftover rows', () => {
+  const message = context.createTemplateTab();
+  assert.match(message, /TEMPLATE ready/);
+  const sheet = ss.getSheetByName('TEMPLATE');
+  assert.equal(sheet.getCell(1, 1), 'TEMPLATE');
+  assert.equal(sheet.getCell(6, 1), 'Date');
+  assert.equal(sheet.getCell(6, 8), 'Total for the Day');
+  assert.equal(sheet.getCell(2, 2), '=SUM(B7:B37)');
+  assert.equal(sheet.getCell(37, 1), 31, 'day 31 present');
+  assert.equal(sheet.getCell(38, 1), 'TOTAL');
 });
 
 console.log('Backend: malformed input');

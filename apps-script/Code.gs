@@ -529,8 +529,14 @@ function populateMonthTab(ss, sheet, key) {
   var totalRow = last + 1;
   var budget = previousBudget(ss, key) || [30000, 15000, 10000, 20000, 0, 2000];
 
-  sheet.getRange(1, 1, totalRow + 2, 10).clearContent();
-  try { sheet.getRange(1, 1, totalRow + 2, 10).clearNote(); } catch (e) { /* older API */ }
+  var clearTo = Math.max(totalRow + 2, 42);
+  sheet.getRange(1, 1, clearTo, 10).clearContent();
+  try { sheet.getRange(1, 1, clearTo, 10).clearNote(); } catch (e) { /* older API */ }
+  try {
+    sheet.getRange(1, 1, clearTo, 10).getMergedRanges().forEach(function (range) {
+      if (range.getRow() > totalRow) range.breakApart();
+    });
+  } catch (e) { /* formatting only */ }
 
   // A 31-day month needs one more day row than the 30-day TEMPLATE block.
   if (days > 30) {
@@ -689,6 +695,32 @@ function createFirstHalf2027() {
   return createMonthsFrom('2027-01', 6);
 }
 
+/** Rebuilds a run of months in place (keeps ledger entries, fixes structure). */
+function repairMonthsFrom(startKey, count) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var start = parseMonthParam(startKey);
+  if (!start || !start.key) return 'Invalid start month: ' + startKey;
+
+  var report = [];
+  for (var i = 0; i < count; i++) {
+    var date = new Date(start.year, start.monthIndex + i, 1);
+    var key = monthKey(date.getFullYear(), date.getMonth());
+    var sheet = findMonthSheet(ss, key) || ensureMonthTab(ss, key);
+    if (!sheet) { report.push(key + ' failed'); continue; }
+    populateMonthTab(ss, sheet, key);
+    var restored = replayLedgerIntoMonth(ss, key);
+    report.push(sheet.getName() + ' ok (' + restored + ' cells)');
+  }
+  SpreadsheetApp.flush();
+  Logger.log(report.join('\n'));
+  return report.join('\n');
+}
+
+/** One-off: repair January to June 2027 after a generator fix. */
+function repairFirstHalf2027() {
+  return repairMonthsFrom('2027-01', 6);
+}
+
 /** Asks for a YYYY-MM month and rebuilds that tab's dates and formulas. */
 function repairMonthTabPrompt() {
   var ui = null;
@@ -716,6 +748,84 @@ function createMonthsAhead() {
   var now = new Date();
   var next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
   return createMonthsFrom(monthKey(next.getFullYear(), next.getMonth()), 6);
+}
+
+/**
+ * Builds the TEMPLATE tab: a 31-day skeleton with the same headers, formulas
+ * and budget layout the app writes into real months. Tally copies this tab
+ * when a new month is needed, then fills in the dates and budget.
+ */
+function createTemplateTab() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName('TEMPLATE');
+  if (!sheet) sheet = ss.insertSheet('TEMPLATE');
+
+  var first = 7;
+  var last = 37;
+  var totalRow = 38;
+
+  sheet.getRange(1, 1, 42, 10).clearContent();
+  try { sheet.getRange(1, 1, 42, 10).clearNote(); } catch (e) { /* older API */ }
+
+  sheet.getRange(1, 1)
+    .setValue('TEMPLATE')
+    .setNumberFormat('@')
+    .setFontWeight('bold')
+    .setFontSize(14);
+  try {
+    sheet.getRange(1, 1).setNote(
+      'Pattern tab for new months.\n' +
+      'Tally copies this tab, fills in the dates, budget and formulas, then renames it (for example DECEMBER 2026).\n' +
+      'Do not log into this tab.'
+    );
+  } catch (e) { /* notes are optional */ }
+
+  sheet.getRange(2, 1).setValue('Actual Spend');
+  for (var c = 0; c < 6; c++) {
+    var col = columnLetter(2 + c);
+    sheet.getRange(2, 2 + c).setValue('=SUM(' + col + first + ':' + col + last + ')');
+  }
+  sheet.getRange(2, 8).setValue('=SUM(B2:G2)');
+
+  sheet.getRange(3, 1).setValue('Target Budget');
+  var budget = [30000, 15000, 10000, 20000, 0, 2000];
+  for (c = 0; c < 6; c++) if (budget[c]) sheet.getRange(3, 2 + c).setValue(budget[c]);
+  sheet.getRange(3, 8).setValue('=SUM(B3:G3)');
+
+  sheet.getRange(4, 1).setValue('Remaining Balance');
+  for (c = 0; c < 6; c++) {
+    var letter = columnLetter(2 + c);
+    sheet.getRange(4, 2 + c).setValue('=' + letter + '3-' + letter + '2');
+  }
+  sheet.getRange(4, 8).setValue('=H3-H2');
+
+  sheet.getRange(2, 9).setValue('Net Savings');
+  sheet.getRange(2, 10).setValue('=SUM(I7:I37)-H2');
+  sheet.getRange(3, 9).setValue('Savings Goal');
+  sheet.getRange(3, 10).setValue(20000);
+  sheet.getRange(4, 9).setValue('Daily Average Spend');
+  sheet.getRange(4, 10).setValue('=AVERAGEIF(H7:H37,">0")');
+  sheet.getRange(5, 9).setValue('Projected Spend');
+  sheet.getRange(5, 10).setValue('=J4*31');
+
+  var headers = ['Date', 'FOOD', 'AIRTIME', 'TRANSPORTATION', 'MISCELLANEOUS', 'ELECTRICITY', 'POS', 'Total for the Day', 'INCOME', 'NOTES'];
+  sheet.getRange(6, 1, 1, headers.length).setValues([headers]);
+  sheet.getRange(6, 1, 1, headers.length).setFontWeight('bold');
+
+  for (var day = 1; day <= 31; day++) {
+    var row = first + day - 1;
+    sheet.getRange(row, 1).setValue(day).setNumberFormat('0');
+    sheet.getRange(row, 8).setValue('=SUM(B' + row + ':G' + row + ')');
+  }
+  sheet.getRange(first, 2, 31, 7).setNumberFormat('[$₦]#,##0.00');
+
+  sheet.getRange(totalRow, 1).setValue('TOTAL').setFontWeight('bold');
+  sheet.getRange(totalRow, 8).setValue('=SUM(H7:H37)').setNumberFormat('[$₦]#,##0.00');
+  sheet.getRange(totalRow, 9).setValue('=SUM(I7:I37)').setNumberFormat('[$₦]#,##0.00');
+
+  SpreadsheetApp.flush();
+  Logger.log('TEMPLATE ready');
+  return 'TEMPLATE ready (31 day rows, TOTAL at row 38)';
 }
 
 /** Menu helper: create next month's tab ahead of time. */
@@ -1348,6 +1458,8 @@ function onOpen() {
       .addItem("Create next month's tab", 'createNextMonthTab')
       .addItem('Create next 6 months', 'createMonthsAhead')
       .addItem('Create Jan–Jun 2027', 'createFirstHalf2027')
+      .addItem('Repair Jan–Jun 2027', 'repairFirstHalf2027')
+      .addItem('Create TEMPLATE tab', 'createTemplateTab')
       .addSeparator()
       .addItem('Lock past months', 'lockPastMonths')
       .addItem('Unlock this month', 'unlockThisMonthTab')
