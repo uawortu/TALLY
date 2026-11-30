@@ -38,6 +38,7 @@ class FakeRange {
     assert.equal(this.numRows, 1, 'setValue on a multi-row range');
     assert.equal(this.numCols, 1, 'setValue on a multi-column range');
     this.sheet.setCell(this.row, this.col, value);
+    return this;
   }
 
   getFormula() {
@@ -64,6 +65,17 @@ class FakeRange {
   }
 
   setFontWeight() { return this; }
+  setNumberFormat() { return this; }
+  setWrap() { return this; }
+  setFontSize() { return this; }
+
+  clearContent() {
+    for (let r = 0; r < this.numRows; r++) {
+      for (let c = 0; c < this.numCols; c++) this.sheet.setCell(this.row + r, this.col + c, '');
+    }
+  }
+
+  copyTo() { return this; }
 }
 
 class FakeSheet {
@@ -73,6 +85,11 @@ class FakeSheet {
   }
 
   getName() { return this.name; }
+
+  setName(name) {
+    this.name = name;
+    return this;
+  }
 
   key(r, c) { return `${r}:${c}`; }
 
@@ -103,6 +120,21 @@ class FakeSheet {
   }
 
   setFrozenRows() {}
+
+  getMaxRows() {
+    return Math.max(this.getLastRow(), 1000);
+  }
+
+  copyTo(target) {
+    if (target && typeof target.insertSheet === 'function') {
+      const copy = new FakeSheet(`Copy of ${this.name}`);
+      for (const [key, value] of this.cells) copy.cells.set(key, value);
+      target.sheets.push(copy);
+      return copy;
+    }
+    return this;
+  }
+
   appendRow(values) {
     const row = this.getLastRow() + 1;
     values.forEach((value, i) => this.setCell(row, i + 1, value));
@@ -246,6 +278,19 @@ buildSheet(ss, 'NOVEMBER 2025', november2025);
 buildSheet(ss, 'JULY 2026', july2026);
 buildSheet(ss, 'NOVEMBER 2026', november2026);
 
+// Mirror of the real TEMPLATE tab: 30 day rows, headers in row 6.
+const template = [
+  ['`'],
+  ['Actual Spend', '=SUM(B7:B36)', '=SUM(C7:C36)', '=SUM(D7:D36)', '=SUM(E7:E36)', '=SUM(F7:F36)', '=SUM(G7:G36)', '=SUM(B2:G2)'],
+  ['Target Budget', 30000, 15000, 10000, 20000, '', 2000, '=SUM(B3:G3)'],
+  ['Remaining Balance'],
+  [''],
+  ['Date', 'FOOD', 'AIRTIME', 'TRANSPORTATION', 'MISCELLANEOUS', 'ELECTRICITY', 'POS', 'Total for the Day', 'INCOME', 'NOTES'],
+  ...monthDays(2026, 8, 30).map((date) => [date]),
+  ['TOTAL']
+];
+buildSheet(ss, 'TEMPLATE', template);
+
 /* ------------------------------------------------------------------ */
 /* Tests                                                               */
 /* ------------------------------------------------------------------ */
@@ -325,8 +370,28 @@ test('batch add appends once, mirrors the cell, and returns a snapshot', () => {
   assert.equal(res.snapshot.totalSpent, 7300);
   assert.equal(res.snapshot.transactions.length, 7);
   const cell = ss.getSheetByName('NOVEMBER 2026').getCell(36, 2); // Nov 30 is row 36
-  assert.equal(cell, 1500);
+  assert.equal(cell, '=1000+500', 'the formula keeps both purchases');
   assert.equal(res.mirror.ok, 2);
+});
+
+test('two purchases on one day leave one bullet line each in the notes cell', () => {
+  const notes = ss.getSheetByName('NOVEMBER 2026').getCell(36, 10);
+  assert.equal(notes, '• ₦1000: lunch\n• ₦500: suya');
+});
+
+test('the ledger month column is written as text, not a date', () => {
+  const rows = ledgerRows();
+  const newest = rows[rows.length - 1];
+  assert.equal(newest[1], '2026-11');
+});
+
+test('readLedger recovers a month key from a legacy Date cell', () => {
+  const sheet = ss.getSheetByName('TallyLog');
+  const row = sheet.getLastRow();
+  sheet.setCell(row, 2, new Date(2026, 10, 1));
+  const ledger = context.readLedger(ss);
+  assert.equal(ledger[ledger.length - 1].month, '2026-11');
+  sheet.setCell(row, 2, '2026-11');
 });
 
 test('re-sending the same entries is idempotent', () => {
@@ -362,7 +427,7 @@ test('notes land in column J, never in the income column', () => {
   assert.ok(String(sheet.getCell(8, 10)).includes('bread'), 'note written to J');
 });
 
-test('a month without a tab still logs to the ledger and says so', () => {
+test('a month without a tab is created from TEMPLATE', () => {
   const res = callPost({
     action: 'add',
     month: '2026-12',
@@ -370,8 +435,16 @@ test('a month without a tab still logs to the ledger and says so', () => {
   });
   assert.equal(res.status, 'success');
   assert.equal(res.snapshot.totalSpent, 250);
-  assert.ok(res.snapshot.warnings.some((w) => w.includes('No tab')), JSON.stringify(res.snapshot.warnings));
-  assert.equal(res.mirror['no-month-tab'], 1);
+  const sheet = ss.getSheetByName('DECEMBER 2026');
+  assert.ok(sheet, 'DECEMBER 2026 should exist');
+  assert.equal(sheet.getCell(7, 1).getDate(), 1, 'day 1 is row 7');
+  assert.equal(sheet.getCell(7, 5), '=250', 'misc column mirrors the entry');
+  assert.equal(sheet.getCell(38, 1), 'TOTAL', '31-day month puts TOTAL at row 38');
+  assert.ok(
+    res.snapshot.warnings.some((w) => w.includes('Created DECEMBER 2026')),
+    JSON.stringify(res.snapshot.warnings)
+  );
+  assert.equal(res.mirror.ok, 1);
 });
 
 test('invalid entries are rejected without writing anything', () => {
@@ -392,7 +465,9 @@ test('delete soft-deletes, recomputes the mirror cell, and returns a snapshot', 
   assert.equal(res.status, 'success');
   assert.equal(res.snapshot.totalSpent, 6600);
   const cell = ss.getSheetByName('NOVEMBER 2026').getCell(36, 2);
-  assert.equal(cell, 500, 'mirror keeps the sibling entry');
+  assert.equal(cell, '=500', 'the mirror keeps the sibling purchase as a formula');
+  const notes = ss.getSheetByName('NOVEMBER 2026').getCell(36, 10);
+  assert.equal(notes, '• ₦500: suya');
 });
 
 test('deleting the same id twice is safe', () => {

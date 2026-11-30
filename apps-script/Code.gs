@@ -59,6 +59,11 @@ function round2(n) {
   return Number((Number(n) || 0).toFixed(2));
 }
 
+/** Realm-safe Date check (instanceof fails across VM/iframe boundaries). */
+function isDateValue(value) {
+  return value !== null && typeof value === 'object' && typeof value.getTime === 'function';
+}
+
 function normalizeCategoryKey(raw) {
   if (!raw) return 'misc';
   var c = String(raw).trim().toLowerCase();
@@ -259,7 +264,7 @@ function findTotalRow(sheet, headerRow, scanCols) {
 /** Reads one day number from a date/day cell. */
 function parseDayCell(val) {
   if (val === null || val === undefined || val === '') return null;
-  if (val instanceof Date) return val.getDate();
+  if (isDateValue(val)) return val.getDate();
   if (typeof val === 'number') {
     return val >= 1 && val <= 31 ? Math.floor(val) : null;
   }
@@ -369,11 +374,16 @@ function readBudget(sheet, layout) {
 
 function ensureLedger(ss) {
   var sheet = ss.getSheetByName(LEDGER_SHEET_NAME);
-  if (sheet) return sheet;
-  sheet = ss.insertSheet(LEDGER_SHEET_NAME);
-  sheet.getRange(1, 1, 1, LEDGER_HEADERS.length).setValues([LEDGER_HEADERS]);
-  sheet.getRange(1, 1, 1, LEDGER_HEADERS.length).setFontWeight('bold');
-  sheet.setFrozenRows(1);
+  if (!sheet) {
+    sheet = ss.insertSheet(LEDGER_SHEET_NAME);
+    sheet.getRange(1, 1, 1, LEDGER_HEADERS.length).setValues([LEDGER_HEADERS]);
+    sheet.getRange(1, 1, 1, LEDGER_HEADERS.length).setFontWeight('bold');
+    sheet.setFrozenRows(1);
+  }
+  // Sheets silently turns "2026-11" into a date. Force the month column to text
+  // so month keys survive a round trip.
+  var maxRows = Math.max(sheet.getMaxRows() - 1, 1);
+  sheet.getRange(2, 2, maxRows, 1).setNumberFormat('@');
   return sheet;
 }
 
@@ -388,15 +398,15 @@ function readLedger(ss) {
     out.push({
       rowNumber: i + 2,
       id: String(row[0]),
-      month: String(row[1] || ''),
-      date: row[2] instanceof Date
+      month: monthCellToKey(row[1]),
+      date: isDateValue(row[2])
         ? isoDate(row[2].getFullYear(), row[2].getMonth(), row[2].getDate())
         : String(row[2] || ''),
       day: parseInt(row[3], 10) || 0,
       category: normalizeCategoryKey(row[4]),
       amount: round2(parseCurrencyNumber(row[5])),
       note: String(row[6] || ''),
-      created_at: row[7] instanceof Date ? row[7].toISOString() : String(row[7] || ''),
+      created_at: isDateValue(row[7]) ? row[7].toISOString() : String(row[7] || ''),
       deleted: row[8] === true || headerText(row[8]) === 'TRUE'
     });
   }
@@ -420,7 +430,43 @@ function appendLedgerRows(ss, entries) {
     ];
   });
   var start = sheet.getLastRow() + 1;
+  // Text format first, otherwise Sheets parses "2026-11" as 1 November.
+  sheet.getRange(start, 2, rows.length, 1).setNumberFormat('@');
   sheet.getRange(start, 1, rows.length, LEDGER_HEADERS.length).setValues(rows);
+}
+
+/**
+ * The ledger's month column must read as "2026-11". Older rows were written
+ * before the column was text-formatted and came back as Date objects.
+ */
+function monthCellToKey(value) {
+  if (isDateValue(value)) return monthKey(value.getFullYear(), value.getMonth());
+  var parsed = parseMonthParam(value);
+  if (parsed && parsed.key) return parsed.key;
+  return String(value || '');
+}
+
+/** One-off tidy-up: rewrite every month cell as YYYY-MM text. */
+function repairLedgerMonths() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ensureLedger(ss);
+    var last = sheet.getLastRow();
+    if (last < 2) return 'Empty ledger';
+    var values = sheet.getRange(2, 1, last - 1, LEDGER_HEADERS.length).getValues();
+    var rows = values.map(function (row) {
+      row[1] = monthCellToKey(row[1]);
+      return row;
+    });
+    sheet.getRange(2, 2, rows.length, 1).setNumberFormat('@');
+    sheet.getRange(2, 1, rows.length, LEDGER_HEADERS.length).setValues(rows);
+    SpreadsheetApp.flush();
+    return 'Rewrote ' + rows.length + ' month cells as text';
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -437,8 +483,120 @@ function findDayRow(sheet, layout, day) {
   return 0;
 }
 
+/** The note cell reads like a receipt: one bullet line per purchase. */
+function noteLine(amount, note) {
+  var value = round2(amount);
+  var amountText = value % 1 === 0 ? String(value) : value.toFixed(2);
+  return '• ₦' + amountText + (note ? ': ' + note : '');
+}
+
+function columnLetter(col) {
+  return String.fromCharCode(64 + col);
+}
+
+function previousBudget(ss, key) {
+  var previous = null;
+  monthTabs(ss).forEach(function (tab) {
+    if (tab.key < key) previous = tab;
+  });
+  if (!previous) return null;
+  var layout = detectLayout(previous.sheet);
+  if (!layout) return null;
+  var budget = readBudget(previous.sheet, layout);
+  if (!budget) return null;
+  return [budget.food || 0, budget.airtime || 0, budget.transport || 0, budget.misc || 0, budget.electricity || 0, budget.pos || 0];
+}
+
+/** Copies TEMPLATE and fills in the dates, formulas and budget for one month. */
+function populateMonthTab(ss, sheet, key) {
+  var parsed = parseMonthParam(key);
+  var days = new Date(parsed.year, parsed.monthIndex + 1, 0).getDate();
+  var first = 7;
+  var last = first + days - 1;
+  var totalRow = last + 1;
+  var budget = previousBudget(ss, key) || [30000, 15000, 10000, 20000, 0, 2000];
+
+  sheet.getRange(1, 1, totalRow + 2, 10).clearContent();
+
+  // A 31-day month needs one more day row than the 30-day TEMPLATE block.
+  if (days > 30) {
+    try { sheet.getRange(36, 1, 1, 10).copyTo(sheet.getRange(37, 1, 1, 10), { formatOnly: true }); } catch (e) {}
+  }
+
+  sheet.getRange(1, 1).setValue(MONTH_NAMES[parsed.monthIndex]).setNumberFormat('@').setFontWeight('bold').setFontSize(14);
+
+  sheet.getRange(2, 1).setValue('Actual Spend');
+  for (var c = 0; c < 6; c++) {
+    var col = columnLetter(2 + c);
+    sheet.getRange(2, 2 + c).setValue('=SUM(' + col + first + ':' + col + last + ')');
+  }
+  sheet.getRange(2, 8).setValue('=SUM(B2:G2)');
+
+  sheet.getRange(3, 1).setValue('Target Budget');
+  for (c = 0; c < 6; c++) {
+    if (budget[c]) sheet.getRange(3, 2 + c).setValue(budget[c]);
+  }
+  sheet.getRange(3, 8).setValue('=SUM(B3:G3)');
+
+  sheet.getRange(4, 1).setValue('Remaining Balance');
+  for (c = 0; c < 6; c++) {
+    var letter = columnLetter(2 + c);
+    sheet.getRange(4, 2 + c).setValue('=' + letter + '3-' + letter + '2');
+  }
+  sheet.getRange(4, 8).setValue('=H3-H2');
+
+  sheet.getRange(2, 9).setValue('Net Savings');
+  sheet.getRange(2, 10).setValue('=SUM(I' + first + ':I' + last + ')-H2');
+  sheet.getRange(3, 9).setValue('Savings Goal');
+  sheet.getRange(3, 10).setValue(20000);
+  sheet.getRange(4, 9).setValue('Daily Average Spend');
+  sheet.getRange(4, 10).setValue('=AVERAGEIF(H' + first + ':H' + last + ',">0")');
+  sheet.getRange(5, 9).setValue('Projected Spend');
+  sheet.getRange(5, 10).setValue('=J4*' + days);
+
+  var headers = ['Date', 'FOOD', 'AIRTIME', 'TRANSPORTATION', 'MISCELLANEOUS', 'ELECTRICITY', 'POS', 'Total for the Day', 'INCOME', 'NOTES'];
+  sheet.getRange(6, 1, 1, headers.length).setValues([headers]);
+  sheet.getRange(6, 1, 1, headers.length).setFontWeight('bold');
+
+  for (var d = 0; d < days; d++) {
+    var row = first + d;
+    sheet.getRange(row, 1).setValue(new Date(parsed.year, parsed.monthIndex, d + 1));
+    sheet.getRange(row, 8).setValue('=SUM(B' + row + ':G' + row + ')');
+  }
+
+  sheet.getRange(totalRow, 1).setValue('TOTAL').setFontWeight('bold');
+  sheet.getRange(totalRow, 8).setValue('=SUM(H' + first + ':H' + last + ')');
+  sheet.getRange(totalRow, 9).setValue('=SUM(I' + first + ':I' + last + ')');
+  return sheet;
+}
+
+/** Returns the month tab, creating it from TEMPLATE when it does not exist. */
+function ensureMonthTab(ss, key) {
+  var existing = findMonthSheet(ss, key);
+  if (existing) return existing;
+  var parsed = parseMonthParam(key);
+  if (!parsed || !parsed.key) return null;
+
+  var template = ss.getSheetByName('TEMPLATE');
+  var sheet = template ? template.copyTo(ss) : ss.insertSheet();
+  sheet.setName(monthLabel(parsed.key));
+  return populateMonthTab(ss, sheet, parsed.key);
+}
+
+/** Menu helper: create next month's tab ahead of time. */
+function createNextMonthTab() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var now = new Date();
+  var next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  var key = monthKey(next.getFullYear(), next.getMonth());
+  var sheet = ensureMonthTab(ss, key);
+  var message = sheet ? 'Ready: ' + sheet.getName() : 'Could not create the tab';
+  Logger.log(message);
+  return message;
+}
+
 function mirrorAdd(ss, key, entry) {
-  var sheet = findMonthSheet(ss, key);
+  var sheet = ensureMonthTab(ss, key);
   if (!sheet) return 'no-month-tab';
   var layout = detectLayout(sheet);
   if (!layout) return 'unrecognised-layout';
@@ -451,24 +609,29 @@ function mirrorAdd(ss, key, entry) {
   var formula = '';
   try { formula = cell.getFormula(); } catch (e) { formula = ''; }
 
+  // Always leave a trail: ="500+1000", not a flattened 1500.
+  var body = '';
   if (formula && /^=[0-9+\-*/().\s]+$/.test(formula)) {
-    // Preserve the manual running-sum trail: =200 becomes =200+500.
-    cell.setValue(formula + '+' + entry.amount);
+    body = formula.slice(1).trim();
   } else {
-    cell.setValue(round2(parseCurrencyNumber(cell.getValue()) + entry.amount));
+    var current = round2(parseCurrencyNumber(cell.getValue()));
+    if (current > 0) body = String(current);
   }
+  cell.setValue('=' + (body ? body + '+' : '') + round2(entry.amount));
 
   if (entry.note && layout.cols.notes) {
     var noteCell = sheet.getRange(row, layout.cols.notes);
-    var current = String(noteCell.getValue() || '').trim();
-    if (current.indexOf(entry.note) === -1) {
-      noteCell.setValue(current ? current + '; ' + entry.note : entry.note);
+    var currentNote = String(noteCell.getValue() || '').trim();
+    var line = noteLine(entry.amount, entry.note);
+    if (currentNote.indexOf(line) === -1) {
+      noteCell.setValue(currentNote ? currentNote + '\n' + line : line);
+      noteCell.setWrap(true);
     }
   }
   return 'ok';
 }
 
-/** After a delete, set the mirrored cell to the ledger sum for that day+category. */
+/** After a delete, rebuild the cell and its notes from the ledger. */
 function mirrorRecompute(ss, key, day, category, ledger) {
   var sheet = findMonthSheet(ss, key);
   if (!sheet) return 'no-month-tab';
@@ -479,14 +642,21 @@ function mirrorRecompute(ss, key, day, category, ledger) {
   var col = layout.cols[category];
   if (!col) return 'no-category-column';
 
-  var sum = 0;
+  var amounts = [];
+  var notes = [];
   ledger.forEach(function (entry) {
     if (!entry.deleted && entry.month === key && entry.day === day && entry.category === category) {
-      sum = round2(sum + entry.amount);
+      amounts.push(entry.amount);
+      if (entry.note) notes.push(noteLine(entry.amount, entry.note));
     }
   });
-  var cell = sheet.getRange(row, col);
-  cell.setValue(sum > 0 ? sum : '');
+
+  sheet.getRange(row, col).setValue(amounts.length ? '=' + amounts.join('+') : '');
+  if (layout.cols.notes) {
+    var noteCell = sheet.getRange(row, layout.cols.notes);
+    noteCell.setValue(notes.join('\n'));
+    noteCell.setWrap(true);
+  }
   return 'ok';
 }
 
@@ -651,6 +821,16 @@ function handleAdd(ss, data) {
   var fresh = entries.filter(function (entry) { return !existing[entry.id]; });
   appendLedgerRows(ss, fresh);
 
+  // A log into a brand-new month creates the tab from TEMPLATE instead of
+  // falling back to appendRow (which the reader would never see).
+  var createdMonths = [];
+  fresh.forEach(function (entry) {
+    if (!findMonthSheet(ss, entry.month)) {
+      ensureMonthTab(ss, entry.month);
+      if (createdMonths.indexOf(entry.month) === -1) createdMonths.push(entry.month);
+    }
+  });
+
   var mirrorResults = {};
   fresh.forEach(function (entry) {
     var result = mirrorAdd(ss, entry.month, entry);
@@ -661,6 +841,12 @@ function handleAdd(ss, data) {
 
   var primaryMonth = entries[0].month;
   var snapshot = buildSnapshot(ss, primaryMonth);
+
+  if (createdMonths.length) {
+    snapshot.warnings.push(
+      'Created ' + createdMonths.map(monthLabel).join(', ') + ' from TEMPLATE for this entry.'
+    );
+  }
 
   return jsonResponse({
     status: 'success',
@@ -800,6 +986,8 @@ function onOpen() {
     SpreadsheetApp.getUi()
       .createMenu('Tally')
       .addItem('Backfill ledger from month tabs', 'backfillLedger')
+      .addItem('Repair ledger month column', 'repairLedgerMonths')
+      .addItem("Create next month's tab", 'createNextMonthTab')
       .addToUi();
   } catch (err) { /* no UI context (triggers) */ }
 }
