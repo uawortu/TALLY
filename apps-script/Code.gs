@@ -1621,11 +1621,15 @@ function handleSetBudget(ss, data) {
   var sum = current.reduce(function (a, b) { return a + b; }, 0);
   var ratios = sum > 0 ? current.map(function (v) { return v / sum; }) : [0.35, 0.2, 0.13, 0.26, 0, 0.06];
 
-  var split = ratios.map(function (ratio) { return Math.floor(total * ratio); });
-  var remainder = round2(total - split.reduce(function (a, b) { return a + b; }, 0));
-  var largest = 0;
-  for (var i = 1; i < split.length; i++) if (split[i] > split[largest]) largest = i;
-  split[largest] = round2(split[largest] + remainder);
+  // Largest-remainder rounding: the shares always add up to the total and
+  // re-setting the same total reproduces the same split.
+  var exact = ratios.map(function (ratio) { return total * ratio; });
+  var split = exact.map(function (value) { return Math.floor(value); });
+  var remainder = Math.round(total - split.reduce(function (a, b) { return a + b; }, 0));
+  var order = exact
+    .map(function (value, index) { return { index: index, fraction: value - Math.floor(value) }; })
+    .sort(function (a, b) { return b.fraction - a.fraction; });
+  for (var k = 0; k < remainder; k++) split[order[k % order.length].index] += 1;
 
   CATEGORY_KEYS.forEach(function (cat, index) {
     var col = layout.cols[cat];

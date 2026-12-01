@@ -1018,4 +1018,12 @@ test('a budget of zero is rejected instead of blanking the row', () => {
   assert.match(res.message, /between/i);
 });
 
+test('setting the same total twice reproduces the same split', () => {
+  const sheet = ss.getSheetByName('NOVEMBER 2026');
+  const before = [2, 3, 4, 5, 6, 7].map((col) => Number(sheet.getCell(3, col)) || 0);
+  callPost({ action: 'setBudget', month: '2026-11', total: 60000 });
+  const after = [2, 3, 4, 5, 6, 7].map((col) => Number(sheet.getCell(3, col)) || 0);
+  assert.deepEqual(after, before, `${before.join(',')} -> ${after.join(',')}`);
+});
+
 console.log(`\n${passed} passed, ${process.exitCode ? 'with failures' : '0 failed'}`);
