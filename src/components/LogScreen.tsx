@@ -12,12 +12,10 @@ import { compressImageToThumbnail } from '../utils/imageCompressor';
 
 interface Props {
   onLogExpense: (entries: NewExpenseEntry[]) => Promise<{ ok: boolean; message?: string }>;
-  targetMonth: string;
   soundEnabled: boolean;
   hapticEnabled: boolean;
   dailyBudget?: number;
   transactions?: ExpenseEntry[];
-  isOnline: boolean;
 }
 
 function newEntryId(): string {
@@ -29,12 +27,10 @@ function newEntryId(): string {
 
 export const LogScreen: React.FC<Props> = ({
   onLogExpense,
-  targetMonth,
   soundEnabled,
   hapticEnabled,
   dailyBudget,
   transactions = [],
-  isOnline,
 }) => {
   const [selectedDateMode, setSelectedDateMode] = useState<'today' | 'yesterday'>('today');
   const [amountStr, setAmountStr] = useState<string>('');
@@ -206,11 +202,6 @@ export const LogScreen: React.FC<Props> = ({
     if (isSubmitting) return;
     setErrorMessage(null);
 
-    if (!isOnline) {
-      triggerShake('You are offline. The sheet is the only copy, so logging is paused.');
-      return;
-    }
-
     // Rule 1: Mandatory Note Rule.
     if (isNoteEmpty) {
       triggerShake('Note / Details is strictly required to log');
@@ -220,8 +211,9 @@ export const LogScreen: React.FC<Props> = ({
 
     const activeIsoDate = selectedDateMode === 'today' ? dateInfo.todayIso : dateInfo.yesterdayIso;
     const activeDayValue = Number(activeIsoDate.slice(8, 10));
-    // YYYY-MM straight from the chosen date: no Date parsing, no UTC shift.
-    const entryMonth = targetMonth !== 'AUTO' ? targetMonth : activeIsoDate.slice(0, 7);
+    // The entry belongs to the month of its date. The month dropdown only
+    // changes what you look at; it must never decide where a purchase is filed.
+    const entryMonth = activeIsoDate.slice(0, 7);
 
     let entriesToCreate: NewExpenseEntry[] = [];
 

@@ -21,6 +21,22 @@ const source = fs.readFileSync(path.join(root, 'apps-script', 'Code.gs'), 'utf8'
 /* Fake spreadsheet                                                    */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Sheets hands back the computed value for a formula cell. The fake keeps the
+ * formula text (tests assert on it), so evaluate simple arithmetic on read.
+ */
+function evaluateCell(value) {
+  if (typeof value !== 'string' || !/^\s*=/.test(value)) return value;
+  const body = value.replace(/^\s*=/, '').trim();
+  if (!/^[0-9+\-*/().\s]+$/.test(body)) return value;
+  try {
+    const result = Function(`"use strict";return (${body})`)();
+    return Number.isFinite(result) ? result : value;
+  } catch (err) {
+    return value;
+  }
+}
+
 class FakeRange {
   constructor(sheet, row, col, numRows, numCols) {
     this.sheet = sheet;
@@ -59,7 +75,7 @@ class FakeRange {
     const out = [];
     for (let r = 0; r < this.numRows; r++) {
       const row = [];
-      for (let c = 0; c < this.numCols; c++) row.push(this.sheet.getCell(this.row + r, this.col + c));
+      for (let c = 0; c < this.numCols; c++) row.push(evaluateCell(this.sheet.getCell(this.row + r, this.col + c)));
       out.push(row);
     }
     return out;
@@ -694,22 +710,33 @@ console.log('Backend: receipts');
 test('an upload saves the image to Drive and returns a renderable link', () => {
   const res = callPost({
     action: 'upload',
-    base64: 'data:image/jpeg;base64,' + Buffer.from('fake-image-bytes').toString('base64'),
+    base64: 'data:image/jpeg;base64,' + Buffer.alloc(2048, 7).toString('base64'),
     folderUrl: 'https://drive.google.com/drive/folders/abcdefghijklmnop',
     filename: 'lunch.jpg'
   });
   assert.equal(res.status, 'success');
   assert.equal(res.folder, 'Tally Receipts');
-  assert.equal(res.url, 'https://drive.google.com/uc?export=view&id=file-1');
+  assert.equal(res.url, 'https://drive.google.com/file/d/file-1/view');
+  assert.equal(res.size, 2048);
+  assert.equal(res.shared, true);
   assert.equal(driveFiles.length, 1);
   assert.equal(driveFiles[0].name, 'lunch.jpg');
   assert.equal(driveFiles[0].shared, 'anyone_with_link');
 });
 
+test('an upload rejects an empty photo instead of creating a 0-byte file', () => {
+  const res = callPost({
+    action: 'upload',
+    base64: 'data:image/jpeg;base64,' + Buffer.from('tiny').toString('base64')
+  });
+  assert.equal(res.status, 'error');
+  assert.match(res.message, /empty/i);
+});
+
 test('an entry keeps its receipt link through the ledger', () => {
   const upload = callPost({
     action: 'upload',
-    base64: 'data:image/jpeg;base64,' + Buffer.from('second-image').toString('base64')
+    base64: 'data:image/jpeg;base64,' + Buffer.alloc(2048, 9).toString('base64')
   });
   const res = callPost({
     action: 'add',
@@ -866,6 +893,111 @@ test('the menu offers the lock and an escape hatch, and unlock really unlocks', 
   const message = context.unlockThisMonthTab();
   assert.match(message, /Unlocked/);
   assert.equal(tab.getProtections('SHEET').length, 0);
+});
+
+console.log('Backend: month follows the date');
+
+test('an entry dated December is filed in December even when the client says November', () => {
+  const res = callPost({
+    action: 'add',
+    month: '2026-11',
+    entries: [{ id: 'tx_dec_test', date: '2027-07-01', category: 'food', amount: 1000, note: 'cakes' }]
+  });
+  assert.equal(res.status, 'success');
+  assert.equal(res.snapshot.month, '2027-07');
+  assert.equal(res.snapshot.totalSpent, 1000);
+  assert.ok(ss.getSheetByName('JULY 2027'), 'July tab was created');
+});
+
+console.log('Backend: reconcile adopts money typed into a tab');
+
+buildSheet(ss, 'OCTOBER 2026', [
+  [new Date(2026, 9, 1)],
+  ['Actual Spend', '=SUM(B7:B37)'],
+  ['Target Budget'],
+  [''],
+  [''],
+  ['Date', 'FOOD', 'AIRTIME', 'TRANSPORTATION', 'MISCELLANEOUS', 'ELECTRICITY', 'POS', 'Total for the Day', 'INCOME', 'NOTES'],
+  ...monthDays(2026, 9, 31).map((date) => [date]),
+  ['TOTAL']
+]);
+
+test('a cell higher than the ledger is adopted as one entry', () => {
+  callPost({
+    action: 'add',
+    month: '2026-10',
+    entries: [{ id: 'tx_oct_food', date: '2026-10-03', category: 'food', amount: 500, note: 'bread' }]
+  });
+  // Someone types over the cell: 1500 instead of the mirrored 500.
+  ss.getSheetByName('OCTOBER 2026').setCell(9, 2, 1500);
+
+  const report = context.reconcileMonth(ss, '2026-10', true);
+  assert.equal(report.status, 'success');
+  assert.equal(report.adopted.length, 1);
+  assert.equal(report.adopted[0].amount, 1000);
+  assert.equal(report.snapshot.totalSpent, 1500);
+
+  const adopted = ledgerRows().find((row) => String(row[0]).indexOf('manual_2026-10_3_food') === 0);
+  assert.ok(adopted, 'the typed amount became a ledger row');
+  assert.equal(adopted[6], 'typed in the sheet');
+  assert.equal(ss.getSheetByName('OCTOBER 2026').getCell(9, 2), '=500+1000');
+});
+
+test('running reconcile again adopts nothing', () => {
+  const report = context.reconcileMonth(ss, '2026-10', true);
+  assert.equal(report.adopted.length, 0);
+  assert.equal(report.snapshot.totalSpent, 1500);
+});
+
+test('a cell lower than the ledger is reported, never deleted', () => {
+  ss.getSheetByName('OCTOBER 2026').setCell(9, 2, 200);
+  const report = context.reconcileMonth(ss, '2026-10', true);
+  assert.equal(report.adopted.length, 0);
+  assert.equal(report.lower.length, 1);
+  assert.equal(report.lower[0].difference, 1300);
+  assert.equal(report.snapshot.totalSpent, 1500, 'the ledger still has both rows');
+});
+
+console.log('Backend: ledger repair');
+
+test('repair removes a duplicate backfill row and moves a misfiled date', () => {
+  buildSheet(ss, 'AUGUST 2026', [
+    [new Date(2026, 7, 1)],
+    ['Actual Spend'],
+    ['Target Budget'],
+    [''],
+    [''],
+    ['Date', 'FOOD', 'AIRTIME', 'TRANSPORTATION', 'MISCELLANEOUS', 'ELECTRICITY', 'POS', 'Total for the Day', 'INCOME', 'NOTES'],
+    ...monthDays(2026, 7, 31).map((date) => [date]),
+    ['TOTAL']
+  ]);
+  buildSheet(ss, 'SEPTEMBER 2026', [
+    [new Date(2026, 8, 1)],
+    ['Actual Spend'],
+    ['Target Budget'],
+    [''],
+    [''],
+    ['Date', 'FOOD', 'AIRTIME', 'TRANSPORTATION', 'MISCELLANEOUS', 'ELECTRICITY', 'POS', 'Total for the Day', 'INCOME', 'NOTES'],
+    ...monthDays(2026, 8, 30).map((date) => [date]),
+    ['TOTAL']
+  ]);
+
+  context.appendLedgerRows(ss, [
+    { id: 'legacy_2026-08_5_food', month: '2026-08', date: '2026-08-05', day: 5, category: 'food', amount: 1500, note: 'bread; egg' },
+    { id: 'tx_aug_1', month: '2026-08', date: '2026-08-05', day: 5, category: 'food', amount: 500, note: 'bread' },
+    { id: 'tx_aug_2', month: '2026-08', date: '2026-08-05', day: 5, category: 'food', amount: 1000, note: 'egg' },
+    { id: 'tx_misfiled', month: '2026-08', date: '2026-09-07', day: 7, category: 'misc', amount: 200, note: 'bolt' }
+  ]);
+
+  const report = context.repairLedgerData();
+  assert.match(report, /Removed 1 duplicate/);
+  assert.match(report, /moved 1 row/);
+
+  const rows = ledgerRows();
+  const legacy = rows.find((row) => row[0] === 'legacy_2026-08_5_food');
+  assert.equal(legacy[8], true, 'the aggregate duplicate is soft-deleted');
+  const moved = rows.find((row) => row[0] === 'tx_misfiled');
+  assert.equal(moved[1], '2026-09');
 });
 
 console.log(`\n${passed} passed, ${process.exitCode ? 'with failures' : '0 failed'}`);

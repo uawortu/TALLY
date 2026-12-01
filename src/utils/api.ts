@@ -237,6 +237,31 @@ export async function ping(webhookUrl: string): Promise<{ monthTabs: number; led
   return { monthTabs: Number(data.monthTabs) || 0, ledger: Boolean(data.ledger) };
 }
 
+export interface ReconcileResult {
+  snapshot: MonthSnapshot;
+  adopted: Array<{ day: number; category: string; amount: number }>;
+  lower: Array<{ day: number; category: string; difference: number }>;
+}
+
+/**
+ * Asks the sheet to adopt anything typed straight into the month tab and
+ * returns the updated snapshot in the same response (no follow-up GET).
+ */
+export async function reconcileMonth(webhookUrl: string, monthKey: string): Promise<ReconcileResult> {
+  const url = endpoint(webhookUrl);
+  const data = await request(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'reconcile', month: monthKey, adopt: true }),
+  });
+  if (!data.snapshot) throw new ApiError('parse', 'The sheet did not return the month after reconciling.');
+  return {
+    snapshot: data.snapshot as MonthSnapshot,
+    adopted: Array.isArray(data.adopted) ? data.adopted : [],
+    lower: Array.isArray(data.lower) ? data.lower : [],
+  };
+}
+
 export interface UploadResult {
   url: string;
   viewUrl: string;

@@ -11,11 +11,11 @@ import {
 } from './utils/storage';
 import { currentMonthKey } from './utils/dates';
 import {
-  ApiError,
   deleteEntry,
   describeError,
   fetchAllMonths,
   fetchSnapshot,
+  reconcileMonth,
   sendEntries,
   uploadReceipt,
 } from './utils/api';
@@ -106,10 +106,27 @@ export default function App() {
       }));
 
       try {
-        const snapshot = await fetchSnapshot(config.webhookUrl, targetMonth);
+        let snapshot: MonthSnapshot | null = null;
+        let adopted = 0;
+        if (options.refreshing) {
+          // A refresh is also the two-way moment: anything typed into the tab
+          // is adopted before the month is shown, and the response carries the
+          // fresh snapshot so there is no second read.
+          try {
+            const merged = await reconcileMonth(config.webhookUrl, targetMonth);
+            snapshot = merged.snapshot;
+            adopted = merged.adopted.length;
+          } catch (err) {
+            // Older deployments do not know "reconcile" yet; a plain read still works.
+            snapshot = null;
+          }
+        }
+        if (!snapshot) snapshot = await fetchSnapshot(config.webhookUrl, targetMonth);
         if (requestId !== requestIdRef.current) return;
         setState({ status: 'ready', snapshot, error: null });
-        if (options.announce) {
+        if (adopted > 0) {
+          showToast(`Adopted ${adopted} entr${adopted === 1 ? 'y' : 'ies'} typed in the sheet`, 'success');
+        } else if (options.announce) {
           triggerLightHaptic(config.hapticEnabled);
           showToast(`Synced ${snapshot.label}`, 'success');
         }
@@ -144,17 +161,67 @@ export default function App() {
     };
   }, []);
 
+  const flushOutbox = useCallback(
+    async (announce = false) => {
+      if (flushingRef.current) return;
+      const pending = outboxRef.current;
+      if (!pending.length || !isOnline || !config.webhookUrl.trim()) return;
+
+      flushingRef.current = true;
+      const sentIds: string[] = [];
+      let lastLabel = '';
+
+      try {
+        const groups = new Map<string, PendingEntry[]>();
+        pending.forEach((entry) => {
+          if (!groups.has(entry.month)) groups.set(entry.month, []);
+          groups.get(entry.month)!.push(entry);
+        });
+
+        for (const [key, group] of groups) {
+          const result = await sendEntries(config.webhookUrl, key, group);
+          lastLabel = result.snapshot.label;
+          group.forEach((entry) => {
+            if (entry.id) sentIds.push(entry.id);
+          });
+          if (key === month) {
+            setState({ status: 'ready', snapshot: result.snapshot, error: null });
+          }
+        }
+
+        setAllMonths(null);
+        if (announce && sentIds.length) {
+          showToast(
+            `Saved ${sentIds.length} entr${sentIds.length === 1 ? 'y' : 'ies'} to ${lastLabel}`,
+            'success'
+          );
+        }
+      } catch (err) {
+        showToast(describeError(err), 'error', 5000);
+      } finally {
+        if (sentIds.length) {
+          const rest = removeFromOutbox(sentIds);
+          outboxRef.current = rest;
+          setOutbox(rest);
+        }
+        flushingRef.current = false;
+      }
+    },
+    [config.webhookUrl, isOnline, month, showToast]
+  );
+
   const handleLogExpense = useCallback(
     async (entries: Parameters<typeof sendEntries>[2]): Promise<{ ok: boolean; message?: string; queued?: boolean }> => {
       if (!config.webhookUrl.trim()) {
         return { ok: false, message: 'Add your Apps Script URL in Settings first.' };
       }
 
+      // A photo is the only part that needs the network before saving.
       const photoIndex = entries.findIndex((entry) => Boolean(entry.receiptBase64));
       let receiptUrl = '';
       if (photoIndex >= 0) {
         if (!isOnline) {
-          return { ok: false, message: 'Receipts need a connection. Go online, or remove the photo to log offline.' };
+          return { ok: false, message: 'A receipt photo needs a connection. Remove the photo to log offline.' };
         }
         try {
           const upload = await uploadReceipt(
@@ -177,78 +244,38 @@ export default function App() {
       const entryMonth = payload[0]?.month || month;
       const total = payload.reduce((sum, entry) => sum + entry.amount, 0);
 
-      const queue = (message: string) => {
-        setOutbox(addToOutbox(payload));
-        showToast(message, 'error', 5000);
-        return { ok: true, queued: true };
-      };
+      // Queue first, return immediately. The form is usable again and the
+      // flusher owns the sheet call, so a slow sheet never blocks the next log.
+      const next = addToOutbox(payload);
+      outboxRef.current = next;
+      setOutbox(next);
+
+      // If the purchase belongs to another month, follow it there.
+      if (entryMonth !== month) {
+        setConfig((prev) => ({ ...prev, targetMonth: entryMonth }));
+      }
 
       if (!isOnline) {
-        return queue(`Saved offline — ₦${total.toLocaleString()} will send when you reconnect`);
+        showToast(`Saved offline — ₦${total.toLocaleString()} will send when you reconnect`, 'success', 4000);
+        return { ok: true, queued: true };
       }
 
-      try {
-        const result = await sendEntries(config.webhookUrl, entryMonth, payload);
-        setState({ status: 'ready', snapshot: result.snapshot, error: null });
-        setAllMonths(null);
-        showToast(`Logged ₦${total.toLocaleString()} to ${result.snapshot.label}`, 'success');
-        return { ok: true };
-      } catch (err) {
-        if (err instanceof ApiError && (err.kind === 'network' || err.kind === 'offline')) {
-          return queue(`Connection lost — ₦${total.toLocaleString()} saved offline`);
-        }
-        const message = describeError(err);
-        triggerErrorHaptic(config.hapticEnabled);
-        showToast(message, 'error', 6000);
-        return { ok: false, message };
-      }
+      showToast(`Saving ₦${total.toLocaleString()} to the sheet…`, 'success', 1500);
+      void flushOutbox(true);
+      return { ok: true, queued: true };
     },
-    [config.webhookUrl, config.receiptFolder, config.hapticEnabled, isOnline, month, showToast]
+    [config.webhookUrl, config.receiptFolder, config.hapticEnabled, isOnline, month, showToast, flushOutbox]
   );
 
-  const flushOutbox = useCallback(async () => {
-    if (flushingRef.current) return;
-    const pending = outboxRef.current;
-    if (!pending.length || !isOnline || !config.webhookUrl.trim()) return;
-
-    flushingRef.current = true;
-    const sentIds: string[] = [];
-
-    try {
-      const groups = new Map<string, PendingEntry[]>();
-      pending.forEach((entry) => {
-        if (!groups.has(entry.month)) groups.set(entry.month, []);
-        groups.get(entry.month)!.push(entry);
-      });
-
-      for (const [key, group] of groups) {
-        const result = await sendEntries(config.webhookUrl, key, group);
-        group.forEach((entry) => {
-          if (entry.id) sentIds.push(entry.id);
-        });
-        if (key === month) {
-          setState({ status: 'ready', snapshot: result.snapshot, error: null });
-        }
-      }
-
-      setAllMonths(null);
-      showToast(
-        `Sent ${sentIds.length} offline entr${sentIds.length === 1 ? 'y' : 'ies'} to the sheet`,
-        'success'
-      );
-    } catch (err) {
-      showToast(describeError(err), 'error', 5000);
-    } finally {
-      if (sentIds.length) setOutbox(removeFromOutbox(sentIds));
-      flushingRef.current = false;
-    }
-  }, [config.webhookUrl, isOnline, month, showToast]);
-
-  // Flush when the connection returns or the webhook is first configured.
+  // Retry anything still waiting: when the connection returns, and every 15s
+  // while online so a one-off blip never leaves an entry stranded.
   useEffect(() => {
-    if (isOnline && outboxRef.current.length > 0) {
-      flushOutbox();
-    }
+    if (!isOnline || !config.webhookUrl.trim()) return;
+    if (outboxRef.current.length) flushOutbox(false);
+    const timer = setInterval(() => {
+      if (outboxRef.current.length) flushOutbox(false);
+    }, 15000);
+    return () => clearInterval(timer);
   }, [isOnline, config.webhookUrl, flushOutbox]);
 
   const handleDiscardPending = (id?: string) => {
@@ -408,12 +435,10 @@ export default function App() {
         {activeTab === 'log' && (
           <LogScreen
             onLogExpense={handleLogExpense}
-            targetMonth={config.targetMonth}
             soundEnabled={config.soundEnabled}
             hapticEnabled={config.hapticEnabled}
             dailyBudget={config.dailyBudget}
             transactions={snapshot?.transactions || []}
-            isOnline={isOnline}
           />
         )}
 
@@ -424,7 +449,6 @@ export default function App() {
             error={state.error}
             activeMonth={month}
             targetMonth={config.targetMonth}
-            sheetUrl={config.sheetUrl}
             allMonths={allMonths}
             allMonthsLoading={allMonthsLoading}
             onRequestAllMonths={handleRequestAllMonths}

@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   RefreshCw,
-  ExternalLink,
   Calendar,
   TrendingUp,
   Download,
@@ -46,7 +45,6 @@ interface Props {
   error: string | null;
   activeMonth: string;
   targetMonth: string;
-  sheetUrl: string;
   allMonths: AllMonthsData | null;
   allMonthsLoading: boolean;
   onRequestAllMonths: () => void;
@@ -154,7 +152,6 @@ export const StatsScreen: React.FC<Props> = ({
   error,
   activeMonth,
   targetMonth,
-  sheetUrl,
   allMonths,
   allMonthsLoading,
   onRequestAllMonths,
@@ -762,7 +759,7 @@ export const StatsScreen: React.FC<Props> = ({
 
   const renderRecentFeedCard = () => {
     const feedTitle = isCurrentMonth
-      ? 'Recent Transactions (Today & Yesterday)'
+      ? 'Recent Transactions'
       : `${activeMonthName} Transactions (${monthTransactions.length})`;
 
     return (
@@ -775,7 +772,6 @@ export const StatsScreen: React.FC<Props> = ({
           deletingId={deletingId}
           hapticEnabled={hapticEnabled}
           title={feedTitle}
-          recentOnly={isCurrentMonth}
         />
       </div>
     );
@@ -997,25 +993,6 @@ export const StatsScreen: React.FC<Props> = ({
           <Download className="w-4 h-4 text-emerald-400" />
           <span>Export CSV ({monthTransactions.length} Records)</span>
         </button>
-
-        {sheetUrl ? (
-          <a
-            href={sheetUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full py-3.5 px-4 rounded-xl active:scale-[0.98] text-slate-950 font-bold text-sm transition flex items-center justify-center gap-2 shadow-lg cursor-pointer"
-            style={{ backgroundColor: 'var(--accent-color)' }}
-          >
-            <span>Open in Google Sheets</span>
-            <ExternalLink className="w-4 h-4" />
-          </a>
-        ) : (
-          <div className="p-3 rounded-xl bg-[#1e293b] border border-slate-700/80 text-center">
-            <p className="text-xs text-slate-400 mb-1">
-              Configure your Google Sheet URL in Settings for 1-tap deep-linking.
-            </p>
-          </div>
-        )}
       </div>
     </div>
   );

@@ -646,6 +646,7 @@ function replayLedgerIntoMonth(ss, key) {
     if (!cells[mapKey]) cells[mapKey] = { day: entry.day, category: entry.category, amounts: [], notes: [] };
     cells[mapKey].amounts.push(entry.amount);
     if (entry.note) cells[mapKey].notes.push(noteLine(entry.amount, entry.note));
+    if (entry.receipt) cells[mapKey].notes.push('receipt: ' + entry.receipt);
   });
 
   var written = 0;
@@ -873,6 +874,16 @@ function mirrorAdd(ss, key, entry) {
       cell.setNote(existingNote ? existingNote + '\n' + line : line);
     }
   }
+  if (entry.receipt) {
+    // The note is plain text, so the link is shown in full: copyable, and the
+    // app turns it into a tappable "receipt" chip.
+    var receiptLine = 'receipt: ' + entry.receipt;
+    var noteNow = '';
+    try { noteNow = String(cell.getNote() || '').trim(); } catch (e) { noteNow = ''; }
+    if (noteNow.indexOf(receiptLine) === -1) {
+      cell.setNote(noteNow ? noteNow + '\n' + receiptLine : receiptLine);
+    }
+  }
   return 'ok';
 }
 
@@ -900,6 +911,228 @@ function mirrorRecompute(ss, key, day, category, ledger) {
   cell.setValue(amounts.length ? '=' + amounts.join('+') : '');
   cell.setNote(notes.join('\n'));
   return 'ok';
+}
+
+/* ------------------------------------------------------------------ */
+/* Reconcile: adopt money typed straight into a month tab              */
+/* ------------------------------------------------------------------ */
+
+function ledgerCellSums(ledger, key) {
+  var sums = {};
+  ledger.forEach(function (entry) {
+    if (entry.deleted || entry.month !== key) return;
+    var mapKey = entry.day + ':' + entry.category;
+    sums[mapKey] = round2((sums[mapKey] || 0) + entry.amount);
+  });
+  return sums;
+}
+
+/**
+ * Compares one month tab with the ledger.
+ *  - cell higher than the ledger  -> that money was typed by hand; adopt it as
+ *    a ledger row ("typed in the sheet") so it shows up in the app.
+ *  - cell lower than the ledger   -> never auto-delete; report it for review.
+ * Adoption is idempotent: the adopted row makes the cell match, so a second
+ * run finds nothing to do.
+ */
+function reconcileMonth(ss, key, adopt) {
+  var sheet = findMonthSheet(ss, key);
+  if (!sheet) return { status: 'error', message: 'No tab for ' + monthLabel(key) };
+  var parsedSheet = readMonthSheet(sheet, key);
+  if (!parsedSheet) return { status: 'error', message: 'Could not read ' + sheet.getName() };
+
+  var parsedKey = parseMonthParam(key);
+  var ledger = readLedger(ss);
+  var sums = ledgerCellSums(ledger, key);
+  var cells = {};
+  parsedSheet.transactions.forEach(function (tx) {
+    var mapKey = tx.day + ':' + tx.category;
+    cells[mapKey] = round2((cells[mapKey] || 0) + tx.amount);
+  });
+
+  var existingIds = {};
+  ledger.forEach(function (entry) { existingIds[entry.id] = true; });
+
+  var adopted = [];
+  var lower = [];
+  var additions = [];
+  var allKeys = {};
+  Object.keys(cells).forEach(function (k) { allKeys[k] = true; });
+  Object.keys(sums).forEach(function (k) { allKeys[k] = true; });
+
+  Object.keys(allKeys).forEach(function (mapKey) {
+    var parts = mapKey.split(':');
+    var day = parseInt(parts[0], 10);
+    var category = parts[1];
+    var cell = cells[mapKey] || 0;
+    var book = sums[mapKey] || 0;
+    var diff = round2(cell - book);
+
+    if (diff > 0.01) {
+      var id = 'manual_' + key + '_' + day + '_' + category + '_' + Math.round(diff * 100);
+      adopted.push({ day: day, category: category, categoryName: categoryLabel(category), amount: diff });
+      if (adopt && !existingIds[id]) {
+        additions.push({
+          id: id,
+          month: key,
+          date: isoDate(parsedKey.year, parsedKey.monthIndex, day),
+          day: day,
+          category: category,
+          amount: diff,
+          note: 'typed in the sheet',
+          created_at: new Date().toISOString(),
+          receipt: ''
+        });
+        existingIds[id] = true;
+      }
+    } else if (diff < -0.01) {
+      lower.push({
+        day: day,
+        category: category,
+        categoryName: categoryLabel(category),
+        cell: cell,
+        ledger: book,
+        difference: round2(book - cell)
+      });
+    }
+  });
+
+  var rebuilt = 0;
+  if (adopt && additions.length) {
+    appendLedgerRows(ss, additions);
+    SpreadsheetApp.flush();
+    rebuilt = replayLedgerIntoMonth(ss, key);
+    SpreadsheetApp.flush();
+  }
+
+  return {
+    status: 'success',
+    month: key,
+    label: monthLabel(key),
+    adopted: adopted,
+    lower: lower,
+    rebuilt: rebuilt,
+    snapshot: buildSnapshot(ss, key)
+  };
+}
+
+function handleReconcile(ss, data) {
+  var parsed = parseMonthParam(data.month) || parseMonthParam(currentMonthKey());
+  if (!parsed) return jsonResponse({ status: 'error', message: 'Invalid month' });
+  return jsonResponse(reconcileMonth(ss, parsed.key, data.adopt !== false));
+}
+
+/** Menu entry: adopt anything typed into the current month tab. */
+function reconcileCurrentMonth() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var report = reconcileMonth(ss, currentMonthKey(), true);
+  if (report.status !== 'success') {
+    Logger.log(report.message);
+    return report.message;
+  }
+  var message = report.label + ': adopted ' + report.adopted.length + ' typed entr' +
+    (report.adopted.length === 1 ? 'y' : 'ies') +
+    (report.lower.length ? ', ' + report.lower.length + ' cell(s) lower than the ledger (review)' : '') +
+    ', rebuilt ' + report.rebuilt + ' cell(s).';
+  Logger.log(message);
+  return message;
+}
+
+/* ------------------------------------------------------------------ */
+/* Repair: misfiled months and duplicate backfill rows                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One-off repair, safe to run more than once.
+ *  1. A row whose month disagrees with its date is moved to the date's month.
+ *  2. A legacy_* row that equals the sum of the app rows in the same cell is
+ *     a backfill duplicate and is soft-deleted.
+ * Only the months that actually changed are rebuilt, from the ledger.
+ */
+function repairLedgerData() {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ensureLedger(ss);
+    var last = sheet.getLastRow();
+    if (last < 2) return 'Empty ledger';
+    var width = LEDGER_HEADERS.length;
+    var values = sheet.getRange(2, 1, last - 1, width).getValues();
+
+    var rows = values.map(function (row) {
+      return {
+        id: String(row[0]),
+        month: monthCellToKey(row[1]),
+        date: isDateValue(row[2])
+          ? isoDate(row[2].getFullYear(), row[2].getMonth(), row[2].getDate())
+          : String(row[2] || ''),
+        day: parseInt(row[3], 10) || 0,
+        category: normalizeCategoryKey(row[4]),
+        amount: round2(parseCurrencyNumber(row[5])),
+        deleted: row[8] === true || headerText(row[8]) === 'TRUE'
+      };
+    });
+
+    var byCell = {};
+    rows.forEach(function (r, i) {
+      if (r.deleted) return;
+      var mapKey = r.month + '|' + r.day + '|' + r.category;
+      if (!byCell[mapKey]) byCell[mapKey] = [];
+      byCell[mapKey].push(i);
+    });
+
+    var duplicates = {};
+    Object.keys(byCell).forEach(function (mapKey) {
+      var idxs = byCell[mapKey];
+      var legacy = idxs.filter(function (i) { return rows[i].id.indexOf('legacy_') === 0; });
+      var app = idxs.filter(function (i) { return rows[i].id.indexOf('legacy_') !== 0; });
+      if (!legacy.length || !app.length) return;
+      var appSum = round2(app.reduce(function (sum, i) { return sum + rows[i].amount; }, 0));
+      legacy.forEach(function (i) {
+        if (Math.abs(rows[i].amount - appSum) < 0.01) duplicates[i] = true;
+      });
+    });
+
+    var changedMonths = {};
+    var moved = 0;
+    var removed = 0;
+
+    rows.forEach(function (r, i) {
+      if (r.deleted) return;
+      if (duplicates[i]) {
+        values[i][8] = true;
+        changedMonths[r.month] = true;
+        removed++;
+        return;
+      }
+      var dateMonth = r.date.slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(dateMonth) && r.month !== dateMonth) {
+        values[i][1] = dateMonth;
+        changedMonths[r.month] = true;
+        changedMonths[dateMonth] = true;
+        moved++;
+      }
+    });
+
+    if (removed || moved) {
+      sheet.getRange(2, 2, values.length, 1).setNumberFormat('@');
+      sheet.getRange(2, 1, values.length, width).setValues(values);
+      SpreadsheetApp.flush();
+
+      Object.keys(changedMonths).sort().forEach(function (key) {
+        rebuildMonthTab(key);
+      });
+    }
+
+    var report = 'Removed ' + removed + ' duplicate backfill row(s); moved ' + moved +
+      ' row(s) to the month of their date.' +
+      (Object.keys(changedMonths).length ? ' Rebuilt: ' + Object.keys(changedMonths).sort().map(monthLabel).join(', ') + '.' : ' Nothing else to rebuild.');
+    Logger.log(report);
+    return report;
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1001,6 +1234,7 @@ function doPost(e) {
     if (action === 'add') return handleAdd(ss, data);
     if (action === 'delete') return handleDelete(ss, data);
     if (action === 'upload') return handleUpload(data);
+    if (action === 'reconcile') return handleReconcile(ss, data);
 
     return jsonResponse({ status: 'error', message: 'Unknown action: ' + action });
   } catch (err) {
@@ -1013,12 +1247,15 @@ function doPost(e) {
 }
 
 function cleanEntry(raw, fallbackMonth) {
-  var parsedMonth = parseMonthParam(raw.month) || parseMonthParam(fallbackMonth);
-  if (!parsedMonth) throw new Error('Missing or invalid month for entry ' + (raw.id || ''));
-
   var date = raw.date ? String(raw.date).trim() : '';
   var dateMatch = date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!dateMatch) throw new Error('Invalid date "' + date + '" for entry ' + (raw.id || ''));
+
+  // The date decides the month. A stale "viewing" month from the client must
+  // never file a December purchase under November again.
+  var monthFromDate = date.slice(0, 7);
+  var parsedMonth = parseMonthParam(monthFromDate) || parseMonthParam(raw.month) || parseMonthParam(fallbackMonth);
+  if (!parsedMonth) throw new Error('Missing or invalid month for entry ' + (raw.id || ''));
 
   var day = parseInt(date.slice(8, 10), 10);
   var amount = round2(parseCurrencyNumber(raw.amount));
@@ -1167,12 +1404,21 @@ function handleUpload(data) {
   var raw = String(data.base64 || '');
   if (!raw) return jsonResponse({ status: 'error', message: 'No image received' });
 
-  var match = raw.match(/^data:([^;]+);base64,(.*)$/);
+  var match = raw.match(/^data:([^;]+);base64,([\s\S]*)$/);
   var mime = match ? match[1] : (data.mimeType || 'image/jpeg');
-  var payload = match ? match[2] : raw;
+  var payload = (match ? match[2] : raw).replace(/\s/g, '');
 
   if (payload.length > 12 * 1024 * 1024) {
     return jsonResponse({ status: 'error', message: 'Image is too large (max ~9 MB after encoding)' });
+  }
+
+  var bytes;
+  try { bytes = Utilities.base64Decode(payload); }
+  catch (err) { return jsonResponse({ status: 'error', message: 'The photo could not be decoded. Try taking it again.' }); }
+
+  // A 0-byte file used to be created silently and the link never opened.
+  if (!bytes || bytes.length < 1024) {
+    return jsonResponse({ status: 'error', message: 'The photo arrived empty (' + (bytes ? bytes.length : 0) + ' bytes). Try taking it again.' });
   }
 
   var folder;
@@ -1182,22 +1428,34 @@ function handleUpload(data) {
   var name = String(data.filename || ('receipt-' + new Date().toISOString().replace(/[:.]/g, '-') + '.jpg'));
   var file;
   try {
-    var blob = Utilities.newBlob(Utilities.base64Decode(payload), mime, name);
+    var blob = Utilities.newBlob(bytes, mime, name);
     file = folder.createFile(blob);
   } catch (err) {
     return jsonResponse({ status: 'error', message: 'Could not save the image: ' + err });
   }
 
   var fileId = file.getId();
-  try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { /* domain policy */ }
+  var size = 0;
+  try { size = file.getSize(); } catch (e) { size = bytes.length; }
+  if (!size) {
+    try { file.setTrashed(true); } catch (e) { /* ignore */ }
+    return jsonResponse({ status: 'error', message: 'Drive saved a 0-byte photo, so it was discarded. Try again.' });
+  }
+
+  var shared = true;
+  try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); }
+  catch (e) { shared = false; }
 
   return jsonResponse({
     status: 'success',
     id: fileId,
     name: file.getName(),
     folder: folder.getName(),
-    url: 'https://drive.google.com/uc?export=view&id=' + fileId,
-    viewUrl: 'https://drive.google.com/file/d/' + fileId + '/view'
+    size: size,
+    shared: shared,
+    // /view is the link a person can actually open; uc?export=view often fails.
+    url: 'https://drive.google.com/file/d/' + fileId + '/view',
+    thumbnail: 'https://drive.google.com/thumbnail?id=' + fileId + '&sz=w1000'
   });
 }
 
@@ -1269,31 +1527,43 @@ function backfillLedger() {
 
     var ledger = readLedger(ss);
     var existing = {};
-    ledger.forEach(function (entry) { existing[entry.id] = true; });
+    var occupied = {};
+    ledger.forEach(function (entry) {
+      existing[entry.id] = true;
+      // A cell that already has a live ledger row is represented. Importing the
+      // cell again would duplicate it — this is what broke November.
+      if (!entry.deleted) occupied[entry.month + '|' + entry.day + '|' + entry.category] = true;
+    });
 
     var pending = [];
     var report = [];
+    var skippedCells = 0;
 
     monthTabs(ss).forEach(function (tab) {
       var data = readMonthSheet(tab.sheet, tab.key);
       if (!data) { report.push(tab.sheet.getName() + ': layout not recognised'); return; }
       var added = 0;
+      var skipped = 0;
       data.transactions.forEach(function (tx) {
         if (existing[tx.id]) return;
+        var cellKey = tx.month + '|' + tx.day + '|' + tx.category;
+        if (occupied[cellKey]) { skipped++; skippedCells++; return; }
         pending.push({
           id: tx.id, month: tx.month, date: tx.date, day: tx.day,
           category: tx.category, amount: tx.amount, note: tx.note,
           created_at: new Date().toISOString()
         });
         existing[tx.id] = true;
+        occupied[cellKey] = true;
         added++;
       });
-      report.push(tab.sheet.getName() + ': ' + added + ' row(s), total ' + data.totalSpent);
+      report.push(tab.sheet.getName() + ': ' + added + ' row(s), total ' + data.totalSpent +
+        (skipped ? ' (' + skipped + ' cell(s) already in the ledger)' : ''));
     });
 
     appendLedgerRows(ss, pending);
     SpreadsheetApp.flush();
-    report.push('TOTAL IMPORTED: ' + pending.length);
+    report.push('TOTAL IMPORTED: ' + pending.length + (skippedCells ? ', SKIPPED (already present): ' + skippedCells : ''));
     Logger.log(report.join('\n'));
     return report.join('\n');
   } finally {
@@ -1453,6 +1723,8 @@ function onOpen() {
       .createMenu('Tally')
       .addItem('Backfill ledger from month tabs', 'backfillLedger')
       .addItem('Repair ledger month column', 'repairLedgerMonths')
+      .addItem('Repair ledger (duplicates + misfiled dates)', 'repairLedgerData')
+      .addItem('Reconcile this month (adopt typed entries)', 'reconcileCurrentMonth')
       .addItem("Rebuild this month's tab", 'rebuildCurrentMonthTab')
       .addItem("Rebuild a month's tab…", 'repairMonthTabPrompt')
       .addItem("Create next month's tab", 'createNextMonthTab')

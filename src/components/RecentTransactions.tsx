@@ -15,7 +15,6 @@ interface Props {
   deletingId: string | null;
   hapticEnabled: boolean;
   title?: string;
-  recentOnly?: boolean;
 }
 
 function dateLabel(iso: string): string {
@@ -34,20 +33,17 @@ export const RecentTransactions: React.FC<Props> = ({
   deletingId,
   hapticEnabled,
   title = 'Recent Transactions',
-  recentOnly = false,
 }) => {
   const [confirmItem, setConfirmItem] = useState<ExpenseEntry | null>(null);
 
   const visible = useMemo(() => {
-    const rows = recentOnly
-      ? transactions.filter((tx) => tx.date === todayIso() || tx.date === yesterdayIso())
-      : transactions;
-
-    return [...rows].sort((a, b) => {
+    // The whole selected month, newest first. Today and yesterday are labelled,
+    // so a purchase is never hidden just because it is two days old.
+    return [...transactions].sort((a, b) => {
       if (a.date !== b.date) return a.date < b.date ? 1 : -1;
       return (b.timestamp || 0) - (a.timestamp || 0);
     });
-  }, [transactions, recentOnly]);
+  }, [transactions]);
 
   const handleOpenConfirm = (entry: ExpenseEntry) => {
     if (deletingId) return;
@@ -120,9 +116,7 @@ export const RecentTransactions: React.FC<Props> = ({
 
       {visible.length === 0 && pending.length === 0 ? (
         <div className="text-center py-6 text-slate-500 text-xs">
-          {recentOnly
-            ? 'Nothing logged today or yesterday yet.'
-            : 'No transactions in this month.'}
+          No transactions in this month yet.
         </div>
       ) : (
         <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
@@ -154,10 +148,11 @@ export const RecentTransactions: React.FC<Props> = ({
                       href={tx.receiptUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-cyan-950 text-cyan-400 border border-slate-700 hover:border-cyan-500/50 transition"
+                      className="flex items-center gap-1 px-1.5 py-1 rounded-lg bg-slate-800 hover:bg-cyan-950 text-cyan-400 border border-slate-700 hover:border-cyan-500/50 transition"
                       title="Open the receipt photo"
                     >
                       <Camera className="w-3.5 h-3.5" />
+                      <span className="text-[10px] font-semibold">receipt</span>
                     </a>
                   )}
 
