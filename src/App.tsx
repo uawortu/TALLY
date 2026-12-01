@@ -145,6 +145,39 @@ export default function App() {
     [config.webhookUrl, config.hapticEnabled, isOnline, showToast]
   );
 
+  const handleReconcile = useCallback(async () => {
+    if (!config.webhookUrl.trim()) {
+      showToast('Add your Apps Script URL in Settings first.', 'error');
+      return;
+    }
+    if (!isOnline) {
+      showToast('Reconciling needs a connection.', 'error');
+      return;
+    }
+    try {
+      const result = await reconcileMonth(config.webhookUrl, month);
+      setState({ status: 'ready', snapshot: result.snapshot, error: null });
+      setAllMonths(null);
+      if (result.adopted.length) {
+        const total = result.adopted.reduce((sum, item) => sum + item.amount, 0);
+        showToast(
+          `Adopted ${result.adopted.length} entr${result.adopted.length === 1 ? 'y' : 'ies'} (₦${total.toLocaleString()})`,
+          'success'
+        );
+      } else if (result.lower.length) {
+        showToast(
+          `${result.lower.length} cell${result.lower.length === 1 ? '' : 's'} lower than the ledger — check the tab`,
+          'error',
+          6000
+        );
+      } else {
+        showToast('Already in sync', 'success');
+      }
+    } catch (err) {
+      showToast(describeError(err), 'error', 5000);
+    }
+  }, [config.webhookUrl, isOnline, month, showToast]);
+
   // One fetch per month: on mount, on month change, and when the connection returns.
   useEffect(() => {
     loadMonth(month, { announce: false });
@@ -435,7 +468,6 @@ export default function App() {
         {activeTab === 'log' && (
           <LogScreen
             onLogExpense={handleLogExpense}
-            soundEnabled={config.soundEnabled}
             hapticEnabled={config.hapticEnabled}
             dailyBudget={config.dailyBudget}
             transactions={snapshot?.transactions || []}
@@ -457,8 +489,8 @@ export default function App() {
             deletingId={deletingId}
             hapticEnabled={config.hapticEnabled}
             onSelectMonth={handleSelectMonth}
-            layout={config.statsLayout}
-            onLayoutChange={(statsLayout: StatsCardLayoutItem[]) => handleUpdateConfig({ statsLayout })}
+            onReconcile={handleReconcile}
+            onRetryPending={() => flushOutbox(true)}
             pendingEntries={outbox.filter((entry) => entry.month === month)}
             onDiscardPending={handleDiscardPending}
           />

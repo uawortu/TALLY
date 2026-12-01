@@ -1,18 +1,16 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Check, Sparkles, Layers, AlertCircle, ArrowRight, Target, Camera, X, ImageIcon, RefreshCw } from 'lucide-react';
+import { Check, Sparkles, Layers, AlertCircle, ArrowRight, Target, Camera, X, ImageIcon, RefreshCw, Calendar } from 'lucide-react';
 import { CategoryId, ExpenseEntry, NewExpenseEntry } from '../types';
 import { CATEGORIES, CATEGORY_MAP } from '../utils/categories';
 import { evaluateExpression, formatNaira } from '../utils/math';
 import { parseMultiItemNote } from '../utils/parser';
-import { playSuccessChime } from '../utils/sound';
-import { triggerSuccessHaptic, triggerLightHaptic, triggerErrorHaptic } from '../utils/haptics';
+import { triggerLightHaptic, triggerSuccessHaptic, triggerErrorHaptic } from '../utils/haptics';
 import { sanitizeNote } from '../utils/formatNote';
 import { todayIso } from '../utils/dates';
 import { compressImageToThumbnail } from '../utils/imageCompressor';
 
 interface Props {
   onLogExpense: (entries: NewExpenseEntry[]) => Promise<{ ok: boolean; message?: string }>;
-  soundEnabled: boolean;
   hapticEnabled: boolean;
   dailyBudget?: number;
   transactions?: ExpenseEntry[];
@@ -27,12 +25,11 @@ function newEntryId(): string {
 
 export const LogScreen: React.FC<Props> = ({
   onLogExpense,
-  soundEnabled,
   hapticEnabled,
   dailyBudget,
   transactions = [],
 }) => {
-  const [selectedDateMode, setSelectedDateMode] = useState<'today' | 'yesterday'>('today');
+  const [selectedDate, setSelectedDate] = useState<string>(todayIso());
   const [amountStr, setAmountStr] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<CategoryId>('food');
   const [noteStr, setNoteStr] = useState<string>('');
@@ -209,7 +206,7 @@ export const LogScreen: React.FC<Props> = ({
       return;
     }
 
-    const activeIsoDate = selectedDateMode === 'today' ? dateInfo.todayIso : dateInfo.yesterdayIso;
+    const activeIsoDate = selectedDate || dateInfo.todayIso;
     const activeDayValue = Number(activeIsoDate.slice(8, 10));
     // The entry belongs to the month of its date. The month dropdown only
     // changes what you look at; it must never decide where a purchase is filed.
@@ -273,13 +270,12 @@ export const LogScreen: React.FC<Props> = ({
       amountStr,
       noteStr,
       category: selectedCategory,
-      dateMode: selectedDateMode,
+      date: selectedDate,
       receiptImage,
     };
 
-    // Optimistic feedback, but the form is restored if the sheet does not confirm.
+    // Queue-first: the App returns as soon as the entry is in the outbox.
     triggerSuccessHaptic(hapticEnabled);
-    playSuccessChime(soundEnabled);
     setIsSubmitting(true);
     setAmountStr('');
     setNoteStr('');
@@ -295,7 +291,7 @@ export const LogScreen: React.FC<Props> = ({
       setAmountStr(draft.amountStr);
       setNoteStr(draft.noteStr);
       setSelectedCategory(draft.category);
-      setSelectedDateMode(draft.dateMode);
+      setSelectedDate(draft.date);
       setReceiptImage(draft.receiptImage);
       setErrorMessage(result.message || 'The sheet did not confirm the entry. Nothing was changed.');
       triggerErrorHaptic(hapticEnabled);
@@ -318,22 +314,22 @@ export const LogScreen: React.FC<Props> = ({
         onChange={handleReceiptFileChange}
       />
 
-      {/* 1. Date Toggle: Horizontal pill toggle at top */}
-      <div className="flex items-center justify-center mb-4">
-        <div className="bg-[#1e293b]/90 p-1 rounded-2xl border border-slate-700/80 flex items-center shadow-inner w-full max-w-xs">
+      {/* 1. Date: today, yesterday, or any earlier day */}
+      <div className="flex items-center justify-center gap-1.5 mb-4">
+        <div className="bg-[#1e293b]/90 p-1 rounded-2xl border border-slate-700/80 flex items-center shadow-inner flex-1">
           <button
             type="button"
             onClick={() => {
               triggerLightHaptic(hapticEnabled);
-              setSelectedDateMode('today');
+              setSelectedDate(dateInfo.todayIso);
             }}
             className={`flex-1 py-1.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              selectedDateMode === 'today'
+              selectedDate === dateInfo.todayIso
                 ? 'text-white shadow-md'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
             style={
-              selectedDateMode === 'today'
+              selectedDate === dateInfo.todayIso
                 ? { backgroundColor: 'var(--accent-color)' }
                 : undefined
             }
@@ -346,15 +342,15 @@ export const LogScreen: React.FC<Props> = ({
             type="button"
             onClick={() => {
               triggerLightHaptic(hapticEnabled);
-              setSelectedDateMode('yesterday');
+              setSelectedDate(dateInfo.yesterdayIso);
             }}
             className={`flex-1 py-1.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              selectedDateMode === 'yesterday'
+              selectedDate === dateInfo.yesterdayIso
                 ? 'text-white shadow-md'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
             style={
-              selectedDateMode === 'yesterday'
+              selectedDate === dateInfo.yesterdayIso
                 ? { backgroundColor: 'var(--accent-color)' }
                 : undefined
             }
@@ -363,6 +359,40 @@ export const LogScreen: React.FC<Props> = ({
             <span className="text-[10px] opacity-80 font-mono">({dateInfo.yesterdayLabel})</span>
           </button>
         </div>
+
+        <label
+          className={`relative shrink-0 px-3 py-2.5 rounded-2xl border text-xs font-semibold transition cursor-pointer ${
+            selectedDate !== dateInfo.todayIso && selectedDate !== dateInfo.yesterdayIso
+              ? 'text-slate-950 border-transparent'
+              : 'bg-[#1e293b] text-slate-300 border-slate-700 hover:bg-slate-700'
+          }`}
+          style={
+            selectedDate !== dateInfo.todayIso && selectedDate !== dateInfo.yesterdayIso
+              ? { backgroundColor: 'var(--accent-color)' }
+              : undefined
+          }
+          title="Pick another date"
+        >
+          <input
+            type="date"
+            value={selectedDate}
+            max={dateInfo.todayIso}
+            onChange={(e) => setSelectedDate(e.target.value || dateInfo.todayIso)}
+            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+            aria-label="Pick another date"
+          />
+          <span className="flex items-center gap-1">
+            <Calendar className="w-3.5 h-3.5" />
+            <span className="font-mono text-[10px]">
+              {selectedDate !== dateInfo.todayIso && selectedDate !== dateInfo.yesterdayIso
+                ? new Date(`${selectedDate}T12:00:00`).toLocaleDateString(undefined, {
+                    day: 'numeric',
+                    month: 'short',
+                  })
+                : 'Date'}
+            </span>
+          </span>
+        </label>
       </div>
 
       {/* Daily Budget Monitoring Indicator (if configured) */}

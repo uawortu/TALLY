@@ -3,14 +3,9 @@ import {
   Link2,
   CheckCircle2,
   XCircle,
-  Volume2,
-  VolumeX,
   Smartphone,
-  Calendar,
   Cloud,
   RefreshCw,
-  Copy,
-  Check,
   ChevronDown,
   FileSpreadsheet,
   Info,
@@ -19,12 +14,9 @@ import {
   FolderOpen,
 } from 'lucide-react';
 import { AppConfig, ThemeAccentId } from '../types';
-import { currentMonthKey, monthLabel, recentMonthKeys } from '../utils/dates';
 import { ping, describeError } from '../utils/api';
 import { THEME_ACCENTS, applyThemeAccent } from '../utils/theme';
 import { triggerLightHaptic, triggerSuccessHaptic, triggerErrorHaptic } from '../utils/haptics';
-import { playSuccessChime } from '../utils/sound';
-import { SAMPLE_APPS_SCRIPT_CODE } from '../utils/appsScriptCode';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface Props {
@@ -52,13 +44,9 @@ export const ConfigScreen: React.FC<Props> = ({
   }>({ loading: false });
 
   const [showScriptModal, setShowScriptModal] = useState(false);
-  const [copiedCode, setCopiedCode] = useState(false);
   const [dailyBudgetInput, setDailyBudgetInput] = useState<string>(
     config.dailyBudget && config.dailyBudget > 0 ? String(config.dailyBudget) : ''
   );
-
-  const currentMonth = currentMonthKey();
-  const monthOptions = recentMonthKeys(24);
 
   const handleSaveDailyBudget = (valStr: string) => {
     setDailyBudgetInput(valStr);
@@ -107,7 +95,6 @@ export const ConfigScreen: React.FC<Props> = ({
     try {
       const result = await ping(webhookInput.trim());
       triggerSuccessHaptic(config.hapticEnabled);
-      playSuccessChime(config.soundEnabled);
       setTestStatus({
         loading: false,
         success: true,
@@ -117,15 +104,6 @@ export const ConfigScreen: React.FC<Props> = ({
       triggerErrorHaptic(config.hapticEnabled);
       setTestStatus({ loading: false, success: false, message: describeError(err) });
     }
-  };
-
-  const sampleAppsScriptCode = SAMPLE_APPS_SCRIPT_CODE;
-
-  const handleCopyCode = () => {
-    navigator.clipboard.writeText(sampleAppsScriptCode);
-    setCopiedCode(true);
-    triggerLightHaptic(config.hapticEnabled);
-    setTimeout(() => setCopiedCode(false), 2000);
   };
 
   const selectedTheme = THEME_ACCENTS.find((t) => t.id === config.themeAccent) || THEME_ACCENTS[0];
@@ -210,7 +188,7 @@ export const ConfigScreen: React.FC<Props> = ({
           className="w-full bg-slate-900/90 border border-slate-700 focus:border-slate-500 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition"
         />
         <p className="text-[11px] text-slate-500 mt-1">
-          Used by the "Open in Google Sheets ↗" action in Stats tab.
+          Used by the link icon in the top-right header.
         </p>
       </div>
 
@@ -272,37 +250,7 @@ export const ConfigScreen: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Target Month Dropdown */}
-        <div className="pt-2 border-t border-slate-800">
-          <div className="flex items-center justify-between mb-1.5">
-            <label className="text-xs font-medium text-slate-300 flex items-center gap-1">
-              <Calendar className="w-3 h-3 text-slate-400" />
-              <span>Target Month</span>
-            </label>
-            <span className="text-[11px] text-slate-400 font-mono">
-              Auto: <strong style={{ color: 'var(--accent-color)' }}>{monthLabel(currentMonth)}</strong>
-            </span>
-          </div>
-
-          <div className="relative">
-            <select
-              value={config.targetMonth}
-              onChange={(e) => {
-                triggerLightHaptic(config.hapticEnabled);
-                onUpdateConfig({ targetMonth: e.target.value });
-              }}
-              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-semibold text-white focus:outline-none transition appearance-none cursor-pointer pr-8"
-            >
-              <option value="AUTO">CURRENT MONTH (AUTO: {monthLabel(currentMonth)})</option>
-              {monthOptions.map((key) => (
-                <option key={key} value={key}>
-                  {monthLabel(key)}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-3 pointer-events-none" />
-          </div>
-        </div>
+        {/* Target Month lives on the Stats screen only — one control for one value. */}
       </div>
 
       {/* 4. Daily Spend Target (Daily Budget) */}
@@ -348,42 +296,6 @@ export const ConfigScreen: React.FC<Props> = ({
         </h2>
 
         <div className="space-y-3">
-          {/* Sound Effects Toggle */}
-          <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900/60 border border-slate-700/60">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-slate-300">
-                {config.soundEnabled ? (
-                  <Volume2 className="w-4 h-4" style={{ color: 'var(--accent-color)' }} />
-                ) : (
-                  <VolumeX className="w-4 h-4 text-slate-500" />
-                )}
-              </div>
-              <div>
-                <p className="text-xs font-semibold text-white">Synthesized Audio Ping</p>
-                <p className="text-[11px] text-slate-400">880Hz & 1760Hz chime only on expense log</p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                const nextVal = !config.soundEnabled;
-                onUpdateConfig({ soundEnabled: nextVal });
-                if (nextVal) playSuccessChime(true);
-              }}
-              className="w-12 h-6 rounded-full transition-colors relative p-0.5 cursor-pointer"
-              style={{
-                backgroundColor: config.soundEnabled ? 'var(--accent-color)' : '#334155',
-              }}
-            >
-              <div
-                className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                  config.soundEnabled ? 'translate-x-6' : 'translate-x-0'
-                }`}
-              />
-            </button>
-          </div>
-
           {/* Haptic Feedback Toggle */}
           <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900/60 border border-slate-700/60">
             <div className="flex items-center gap-2.5">
@@ -461,8 +373,8 @@ export const ConfigScreen: React.FC<Props> = ({
 
         <p className="text-[11px] text-slate-400 mt-3 leading-relaxed">
           The app keeps no copy of your transactions. Every number on screen comes from the
-          {' '}<strong className="text-slate-300">TallyLog</strong> tab, read fresh each time. There is no offline
-          queue: if the sheet cannot be reached, logging is paused and nothing is invented.
+          {' '}<strong className="text-slate-300">TallyLog</strong> tab, read fresh each time. Entries logged
+          offline wait in a small outbox and send themselves when the connection returns.
         </p>
       </div>
 
@@ -495,23 +407,20 @@ export const ConfigScreen: React.FC<Props> = ({
               <ol className="list-decimal list-inside space-y-1.5 text-slate-300">
                 <li>Create or open your Google Sheet.</li>
                 <li>Click <strong>Extensions</strong> → <strong>Apps Script</strong>.</li>
-                <li>Delete any code and paste this snippet:</li>
+                <li>
+                  Open{' '}
+                  <a
+                    href="https://github.com/uawortu/TALLY/blob/main/apps-script/Code.gs"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline font-semibold"
+                    style={{ color: 'var(--accent-color)' }}
+                  >
+                    Code.gs on GitHub
+                  </a>{' '}
+                  and copy the whole file over the default code.
+                </li>
               </ol>
-
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={handleCopyCode}
-                  className="absolute top-2 right-2 flex items-center gap-1 bg-slate-800 hover:bg-slate-700 border border-slate-600 px-2 py-1 rounded-md text-[10px] font-mono shadow transition cursor-pointer"
-                  style={{ color: 'var(--accent-color)' }}
-                >
-                  {copiedCode ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                  <span>{copiedCode ? 'Copied!' : 'Copy Code'}</span>
-                </button>
-                <pre className="bg-slate-950 p-3 rounded-xl border border-slate-800 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-48">
-                  {sampleAppsScriptCode}
-                </pre>
-              </div>
 
               <ol start={4} className="list-decimal list-inside space-y-1.5 text-slate-300">
                 <li>
@@ -525,8 +434,10 @@ export const ConfigScreen: React.FC<Props> = ({
                 </li>
                 <li>Click <strong>Deploy</strong>, copy the Web app URL, and paste it into Tally!</li>
                 <li>
-                  In the Apps Script editor, run <strong>backfillLedger</strong> once. It imports every
-                  month tab into a new <strong>TallyLog</strong> sheet. Safe to run again later.
+                  In the Apps Script editor, run <strong>backfillLedger</strong> once on a new sheet. If the
+                  ledger already exists, run <strong>repairLedgerData</strong> instead (removes duplicate
+                  imports, moves misdated rows). Then <strong>reconcileCurrentMonth</strong> adopts anything
+                  typed straight into the current tab.
                 </li>
               </ol>
             </div>

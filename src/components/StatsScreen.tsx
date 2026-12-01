@@ -53,8 +53,8 @@ interface Props {
   deletingId: string | null;
   hapticEnabled: boolean;
   onSelectMonth: (month: string) => void;
-  layout?: StatsCardLayoutItem[];
-  onLayoutChange: (layout: StatsCardLayoutItem[]) => void;
+  onReconcile: () => Promise<void>;
+  onRetryPending?: () => void;
   pendingEntries?: PendingEntry[];
   onDiscardPending?: (id?: string) => void;
 }
@@ -76,13 +76,6 @@ const DEFAULT_CARDS: StatsCardLayoutItem[] = [
   { id: 'categoryBreakdown', visible: true },
   { id: 'recentFeed', visible: true },
 ];
-
-const CARD_LABELS: Record<StatsCardId, { title: string; subtitle: string; icon: string }> = {
-  totalSpend: { title: 'Total Spend Card', subtitle: 'Hero monthly spend summary', icon: '💳' },
-  scoreChart: { title: 'Stacked Expense Bar Chart', subtitle: 'Category-segmented daily expenditure', icon: '📊' },
-  categoryBreakdown: { title: 'Category Breakdown', subtitle: 'Progress bar & category allocations', icon: '📈' },
-  recentFeed: { title: 'Recent Transactions Feed', subtitle: 'Today and yesterday', icon: '🕒' },
-};
 
 function normalizeCatId(rawCat: string): CategoryId {
   const lower = (rawCat || '').toLowerCase().trim();
@@ -136,16 +129,6 @@ function buildBar(id: string, label: string, fullDate: string, rows: ExpenseEntr
   return { id, label, fullDate, total, breakdown, segments };
 }
 
-function mergeLayout(layout?: StatsCardLayoutItem[]): StatsCardLayoutItem[] {
-  if (!Array.isArray(layout) || layout.length === 0) return DEFAULT_CARDS;
-  const seen = new Set(layout.map((item) => item.id));
-  const merged = layout.filter((item) => DEFAULT_CARDS.some((def) => def.id === item.id));
-  DEFAULT_CARDS.forEach((def) => {
-    if (!seen.has(def.id)) merged.push(def);
-  });
-  return merged;
-}
-
 export const StatsScreen: React.FC<Props> = ({
   snapshot,
   status,
@@ -160,17 +143,17 @@ export const StatsScreen: React.FC<Props> = ({
   deletingId,
   hapticEnabled,
   onSelectMonth,
-  layout: layoutProp,
-  onLayoutChange,
+  onReconcile,
+  onRetryPending,
   pendingEntries = [],
   onDiscardPending,
 }) => {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [timeframe, setTimeframe] = useState<Timeframe>('Week');
-  const [isEditingLayout, setIsEditingLayout] = useState(false);
   const [selectedBarIdx, setSelectedBarIdx] = useState<number | null>(null);
+  const [isReconciling, setIsReconciling] = useState(false);
 
-  const layout = mergeLayout(layoutProp);
+  const layout = DEFAULT_CARDS;
 
   const monthTransactions = snapshot?.transactions ?? [];
   const totalSpent = snapshot?.totalSpent ?? 0;
@@ -316,6 +299,12 @@ export const StatsScreen: React.FC<Props> = ({
     return options;
   }, [activeMonth]);
 
+  const monthChips = useMemo(() => {
+    const chips = monthOptions.slice(0, 6);
+    if (!chips.includes(activeMonth)) chips.unshift(activeMonth);
+    return chips.slice(0, 7);
+  }, [monthOptions, activeMonth]);
+
   const handleRefresh = async () => {
     triggerLightHaptic(hapticEnabled);
     setIsRefreshing(true);
@@ -331,32 +320,14 @@ export const StatsScreen: React.FC<Props> = ({
     exportTransactionsToCSV(monthTransactions);
   };
 
-  const updateLayout = (next: StatsCardLayoutItem[]) => {
-    onLayoutChange(next);
-  };
-
-  const handleMoveCard = (index: number, direction: 'up' | 'down') => {
+  const handleReconcile = async () => {
     triggerLightHaptic(hapticEnabled);
-    const targetIndex = direction === 'up' ? index - 1 : index + 1;
-    if (targetIndex < 0 || targetIndex >= layout.length) return;
-    const next = [...layout];
-    [next[index], next[targetIndex]] = [next[targetIndex], next[index]];
-    updateLayout(next);
-  };
-
-  const handleToggleCardVisibility = (id: StatsCardId) => {
-    triggerLightHaptic(hapticEnabled);
-    updateLayout(layout.map((card) => (card.id === id ? { ...card, visible: !card.visible } : card)));
-  };
-
-  const handleResetLayout = () => {
-    triggerLightHaptic(hapticEnabled);
-    updateLayout(DEFAULT_CARDS);
-  };
-
-  const handleShowAllCards = () => {
-    triggerLightHaptic(hapticEnabled);
-    updateLayout(layout.map((card) => ({ ...card, visible: true })));
+    setIsReconciling(true);
+    try {
+      await onReconcile();
+    } finally {
+      setIsReconciling(false);
+    }
   };
 
   const syncedAt = snapshot?.fetchedAt
@@ -375,25 +346,6 @@ export const StatsScreen: React.FC<Props> = ({
           <TrendingUp className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
           Total Monthly Spend
         </span>
-
-        <div className="relative flex items-center">
-          <select
-            value={targetMonth}
-            onChange={(e) => {
-              triggerLightHaptic(hapticEnabled);
-              onSelectMonth(e.target.value);
-            }}
-            className="bg-slate-900 border border-slate-700/90 hover:border-slate-500 text-slate-200 text-[11px] font-semibold rounded-lg px-2 py-0.5 pr-6 appearance-none cursor-pointer focus:outline-none focus:border-cyan-500 transition shadow-sm"
-          >
-            <option value="AUTO">Current ({monthLabel(currentMonthKey())})</option>
-            {monthOptions.map((key) => (
-              <option key={key} value={key}>
-                {monthLabel(key)}
-              </option>
-            ))}
-          </select>
-          <ChevronDown className="w-3 h-3 text-slate-400 absolute right-1.5 pointer-events-none" />
-        </div>
       </div>
 
       <div className="text-3xl font-extrabold text-white font-mono tracking-tight my-1">
@@ -417,6 +369,18 @@ export const StatsScreen: React.FC<Props> = ({
               </span>
             )}
           </div>
+        </div>
+      )}
+
+      {snapshot?.budget && snapshot.budget.total > 0 && (
+        <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden mb-2">
+          <div
+            className="h-full rounded-full transition-all"
+            style={{
+              width: `${Math.min(100, (totalSpent / snapshot.budget.total) * 100)}%`,
+              backgroundColor: totalSpent > snapshot.budget.total ? '#fb7185' : 'var(--accent-color)',
+            }}
+          />
         </div>
       )}
 
@@ -772,6 +736,7 @@ export const StatsScreen: React.FC<Props> = ({
           deletingId={deletingId}
           hapticEnabled={hapticEnabled}
           title={feedTitle}
+          onRetryPending={onRetryPending}
         />
       </div>
     );
@@ -808,23 +773,6 @@ export const StatsScreen: React.FC<Props> = ({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              triggerLightHaptic(hapticEnabled);
-              setIsEditingLayout(!isEditingLayout);
-            }}
-            className={`p-2.5 rounded-xl border transition flex items-center gap-1.5 text-xs font-semibold shadow-sm cursor-pointer ${
-              isEditingLayout
-                ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-bold shadow-cyan-500/20'
-                : 'bg-[#1e293b] hover:bg-slate-700 text-slate-300 border-slate-700'
-            }`}
-            title="Customize dashboard cards and order"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>{isEditingLayout ? 'Done' : 'Edit Layout'}</span>
-          </button>
-
-          <button
-            type="button"
             onClick={handleRefresh}
             disabled={isRefreshing}
             className="p-2.5 rounded-xl bg-[#1e293b] hover:bg-slate-700 active:scale-95 border border-slate-700 text-slate-300 transition flex items-center gap-1.5 text-xs font-semibold shadow-sm cursor-pointer"
@@ -836,6 +784,35 @@ export const StatsScreen: React.FC<Props> = ({
             <span>{isRefreshing ? 'Syncing...' : 'Refresh'}</span>
           </button>
         </div>
+      </div>
+
+      <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
+        {monthChips.map((key) => {
+          const isActive = key === activeMonth;
+          const [year, month] = key.split('-');
+          const short = new Date(Number(year), Number(month) - 1, 1).toLocaleDateString(undefined, {
+            month: 'short',
+          });
+          const label = year === String(new Date().getFullYear()) ? short : `${short} '${year.slice(2)}`;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => {
+                triggerLightHaptic(hapticEnabled);
+                onSelectMonth(key);
+              }}
+              className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-semibold border transition cursor-pointer ${
+                isActive
+                  ? 'text-slate-950 border-transparent shadow-sm'
+                  : 'bg-[#1e293b] text-slate-300 border-slate-700 hover:bg-slate-700'
+              }`}
+              style={isActive ? { backgroundColor: 'var(--accent-color)' } : undefined}
+            >
+              {label}
+            </button>
+          );
+        })}
       </div>
 
       {error && (
@@ -860,128 +837,20 @@ export const StatsScreen: React.FC<Props> = ({
           {snapshot.warnings.map((warning, index) => (
             <p key={index}>{warning}</p>
           ))}
+          {snapshot.warnings.some((warning) => /tab shows/i.test(warning)) && (
+            <button
+              type="button"
+              onClick={handleReconcile}
+              disabled={isReconciling}
+              className="mt-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold transition disabled:opacity-60 cursor-pointer"
+            >
+              {isReconciling ? 'Reconciling…' : 'Reconcile now'}
+            </button>
+          )}
         </div>
       ) : null}
 
-      {isEditingLayout && (
-        <div className="p-4 rounded-2xl bg-[#1a2333] border border-cyan-500/40 shadow-xl space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="text-sm">🎛️</span>
-              <div>
-                <h3 className="text-xs font-bold text-white uppercase tracking-wider">Customize Dashboard</h3>
-                <p className="text-[11px] text-slate-400">Reorder cards or toggle visibility</p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleResetLayout}
-                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium transition flex items-center gap-1 cursor-pointer border border-slate-700"
-                title="Reset layout to default"
-              >
-                <RotateCcw className="w-3 h-3 text-slate-400" />
-                <span className="text-[11px]">Reset</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  triggerLightHaptic(hapticEnabled);
-                  setIsEditingLayout(false);
-                }}
-                className="py-1 px-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center gap-1 cursor-pointer"
-              >
-                <Check className="w-3.5 h-3.5 stroke-[3]" />
-                <span>Done</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            {layout.map((item, index) => {
-              const meta = CARD_LABELS[item.id];
-              return (
-                <div
-                  key={item.id}
-                  className={`flex items-center justify-between p-2.5 rounded-xl border transition ${
-                    item.visible
-                      ? 'bg-slate-900/90 border-slate-700/80 text-white'
-                      : 'bg-slate-950/60 border-slate-800/80 text-slate-500 opacity-60'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="text-base shrink-0">{meta.icon}</span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-xs font-semibold truncate">{meta.title}</span>
-                        {!item.visible && (
-                          <span className="text-[9px] font-mono px-1.5 py-0.2 bg-slate-800 text-slate-400 rounded">
-                            Hidden
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[10px] text-slate-400 truncate">{meta.subtitle}</p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleMoveCard(index, 'up')}
-                      disabled={index === 0}
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
-                      title="Move up"
-                    >
-                      <ChevronUp className="w-3.5 h-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleMoveCard(index, 'down')}
-                      disabled={index === layout.length - 1}
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 disabled:opacity-30 disabled:cursor-not-allowed transition cursor-pointer"
-                      title="Move down"
-                    >
-                      <ChevronDown className="w-3.5 h-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleToggleCardVisibility(item.id)}
-                      className={`p-1.5 rounded-lg transition cursor-pointer ml-1 ${
-                        item.visible
-                          ? 'bg-emerald-500/20 text-emerald-400 hover:bg-emerald-500/30'
-                          : 'bg-slate-800 text-slate-500 hover:text-slate-300'
-                      }`}
-                      title={item.visible ? 'Hide card' : 'Show card'}
-                    >
-                      {item.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {visibleCards.length === 0 ? (
-        <div className="p-8 rounded-2xl bg-[#1e293b] border border-slate-700 text-center space-y-3">
-          <p className="text-sm font-semibold text-slate-300">All dashboard cards are currently hidden.</p>
-          <p className="text-xs text-slate-500">Use "Edit Layout" to show cards or restore defaults.</p>
-          <button
-            type="button"
-            onClick={handleShowAllCards}
-            className="px-4 py-2 rounded-xl bg-cyan-500 text-slate-950 font-bold text-xs cursor-pointer hover:bg-cyan-400 transition"
-          >
-            Show All Cards
-          </button>
-        </div>
-      ) : (
-        visibleCards.map((item) => renderCardById(item.id))
-      )}
+      {visibleCards.map((item) => renderCardById(item.id))}
 
       <div className="space-y-2.5 pt-2">
         <button

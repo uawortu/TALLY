@@ -12,10 +12,40 @@ interface Props {
   pending?: PendingEntry[];
   onDiscardPending?: (id?: string) => void;
   onDeleteTransaction: (entry: ExpenseEntry) => Promise<void>;
+  onRetryPending?: () => void;
   deletingId: string | null;
   hapticEnabled: boolean;
   title?: string;
 }
+
+const ReceiptChip: React.FC<{ url: string }> = ({ url }) => {
+  const [failed, setFailed] = useState(false);
+  const match = url.match(/\/file\/d\/([^/]+)/) || url.match(/[?&]id=([^&]+)/);
+  const thumb = match ? `https://drive.google.com/thumbnail?id=${match[1]}&sz=w200` : '';
+
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="flex items-center gap-1 p-0.5 pr-1.5 rounded-lg bg-slate-800 hover:bg-cyan-950 text-cyan-400 border border-slate-700 hover:border-cyan-500/50 transition shrink-0"
+      title="Open the receipt photo"
+    >
+      {thumb && !failed ? (
+        <img
+          src={thumb}
+          alt="receipt"
+          loading="lazy"
+          onError={() => setFailed(true)}
+          className="w-7 h-7 rounded object-cover"
+        />
+      ) : (
+        <Camera className="w-3.5 h-3.5 m-1" />
+      )}
+      <span className="text-[10px] font-semibold">receipt</span>
+    </a>
+  );
+};
 
 function dateLabel(iso: string): string {
   if (iso === todayIso()) return 'Today';
@@ -30,6 +60,7 @@ export const RecentTransactions: React.FC<Props> = ({
   pending = [],
   onDiscardPending,
   onDeleteTransaction,
+  onRetryPending,
   deletingId,
   hapticEnabled,
   title = 'Recent Transactions',
@@ -95,19 +126,34 @@ export const RecentTransactions: React.FC<Props> = ({
                     <p className="text-[10px] text-amber-300 font-mono">Waiting to send · {entry.date}</p>
                   </div>
                 </div>
-                {onDiscardPending && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerLightHaptic(hapticEnabled);
-                      onDiscardPending(entry.id);
-                    }}
-                    className="p-1.5 rounded-lg text-amber-300/80 hover:text-rose-300 hover:bg-rose-500/10 transition cursor-pointer shrink-0"
-                    title="Discard this offline entry"
-                  >
-                    <XCircle className="w-4 h-4" />
-                  </button>
-                )}
+                <div className="flex items-center gap-1 shrink-0">
+                  {onRetryPending && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerLightHaptic(hapticEnabled);
+                        onRetryPending();
+                      }}
+                      className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold hover:bg-amber-500/30 transition cursor-pointer"
+                      title="Send this entry now"
+                    >
+                      Retry
+                    </button>
+                  )}
+                  {onDiscardPending && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerLightHaptic(hapticEnabled);
+                        onDiscardPending(entry.id);
+                      }}
+                      className="p-1.5 rounded-lg text-amber-300/80 hover:text-rose-300 hover:bg-rose-500/10 transition cursor-pointer shrink-0"
+                      title="Discard this offline entry"
+                    >
+                      <XCircle className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -143,18 +189,7 @@ export const RecentTransactions: React.FC<Props> = ({
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  {tx.receiptUrl && (
-                    <a
-                      href={tx.receiptUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center gap-1 px-1.5 py-1 rounded-lg bg-slate-800 hover:bg-cyan-950 text-cyan-400 border border-slate-700 hover:border-cyan-500/50 transition"
-                      title="Open the receipt photo"
-                    >
-                      <Camera className="w-3.5 h-3.5" />
-                      <span className="text-[10px] font-semibold">receipt</span>
-                    </a>
-                  )}
+                  {tx.receiptUrl && <ReceiptChip url={tx.receiptUrl} />}
 
                   <span className="font-mono font-bold text-xs text-white">₦{formatNaira(tx.amount)}</span>
 
