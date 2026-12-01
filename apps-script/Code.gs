@@ -1135,6 +1135,69 @@ function repairLedgerData() {
   }
 }
 
+/**
+ * Physically removes ledger rows from `fromRow` to the last row, after making a
+ * backup tab. Destructive by design, so it lives in the editor/menu only — the
+ * public web app has no action that can delete rows.
+ */
+function purgeLedgerFromRow(fromRow) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ensureLedger(ss);
+    var last = sheet.getLastRow();
+    fromRow = parseInt(fromRow, 10);
+    if (!fromRow || fromRow < 2 || fromRow > last) {
+      return 'Nothing to purge. Give a row between 2 and ' + last + '.';
+    }
+    var count = last - fromRow + 1;
+
+    var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd-HHmmss');
+    var backup = sheet.copyTo(ss).setName('TallyLog_backup_' + stamp);
+
+    var months = {};
+    var values = sheet.getRange(fromRow, 1, count, LEDGER_HEADERS.length).getValues();
+    values.forEach(function (row) {
+      if (!row[0]) return;
+      var key = monthCellToKey(row[1]) || String(row[2] || '').slice(0, 7);
+      if (key) months[key] = true;
+    });
+
+    sheet.deleteRows(fromRow, count);
+    SpreadsheetApp.flush();
+
+    var rebuilt = [];
+    Object.keys(months).sort().forEach(function (key) {
+      if (findMonthSheet(ss, key)) rebuilt.push(rebuildMonthTab(key));
+    });
+
+    var report = 'Backed up to ' + backup.getName() + '. Deleted ' + count +
+      ' ledger row(s) from row ' + fromRow + '. Rebuilt: ' +
+      (rebuilt.length ? rebuilt.join('; ') : 'nothing') + '.';
+    Logger.log(report);
+    return report;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function purgeLedgerPrompt() {
+  var ui = SpreadsheetApp.getUi();
+  var response = ui.prompt(
+    'Purge ledger rows',
+    'Delete every TallyLog row from this row number to the end. A backup tab is created first.',
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (response.getSelectedButton() !== ui.Button.OK) return;
+  var row = parseInt(String(response.getResponseText()).trim(), 10);
+  if (!row || row < 2) {
+    ui.alert('Enter a row number of 2 or more.');
+    return;
+  }
+  ui.alert(purgeLedgerFromRow(row));
+}
+
 /* ------------------------------------------------------------------ */
 /* Snapshot                                                            */
 /* ------------------------------------------------------------------ */
@@ -1725,6 +1788,7 @@ function onOpen() {
       .addItem('Repair ledger month column', 'repairLedgerMonths')
       .addItem('Repair ledger (duplicates + misfiled dates)', 'repairLedgerData')
       .addItem('Reconcile this month (adopt typed entries)', 'reconcileCurrentMonth')
+      .addItem('Purge ledger rows from…', 'purgeLedgerPrompt')
       .addItem("Rebuild this month's tab", 'rebuildCurrentMonthTab')
       .addItem("Rebuild a month's tab…", 'repairMonthTabPrompt')
       .addItem("Create next month's tab", 'createNextMonthTab')
