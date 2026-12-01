@@ -89,11 +89,56 @@ export const THEME_ACCENTS: ThemeAccentConfig[] = [
 export const THEME_MAP = THEME_ACCENTS.reduce((acc, t) => {
   acc[t.id] = t;
   return acc;
-}, {} as Record<ThemeAccentId, ThemeAccentConfig>);
+}, {} as Record<string, ThemeAccentConfig>);
 
-export function applyThemeAccent(accentId: ThemeAccentId = 'emerald'): void {
+function hexToRgb(hex: string): [number, number, number] {
+  const clean = String(hex || '').replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num) || full.length !== 6) return [16, 185, 129];
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function toHex(rgb: [number, number, number]): string {
+  return '#' + rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+}
+
+function mix(hex: string, target: string, amount: number): string {
+  const a = hexToRgb(hex);
+  const b = hexToRgb(target);
+  return toHex([
+    a[0] + (b[0] - a[0]) * amount,
+    a[1] + (b[1] - a[1]) * amount,
+    a[2] + (b[2] - a[2]) * amount,
+  ]);
+}
+
+/** Builds a palette around any accent, keeping the neutral dark surfaces. */
+export function buildCustomTheme(hex: string): ThemeAccentConfig {
+  const base = THEME_MAP.emerald;
+  const clean = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#10b981';
+  const [r, g, b] = hexToRgb(clean);
+  const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  return {
+    ...base,
+    id: 'custom',
+    name: 'Custom',
+    hex: clean,
+    hoverHex: mix(clean, '#ffffff', 0.18),
+    accentText: mix(clean, '#ffffff', 0.42),
+    accentInk: luminance > 0.55 ? '#0a0f14' : '#ffffff',
+    bgRgba: `rgba(${r}, ${g}, ${b}, 0.12)`,
+    borderRgba: `rgba(${r}, ${g}, ${b}, 0.38)`,
+    ringRgba: `rgba(${r}, ${g}, ${b}, 0.5)`,
+  };
+}
+
+export function applyThemeAccent(accentId: ThemeAccentId = 'emerald', customHex?: string): void {
   if (typeof document === 'undefined') return;
-  const theme = THEME_MAP[accentId] || THEME_MAP.emerald;
+  const theme =
+    accentId === 'custom' && customHex
+      ? buildCustomTheme(customHex)
+      : THEME_MAP[accentId] || THEME_MAP.emerald;
   const root = document.documentElement;
 
   root.style.setProperty('--accent-color', theme.hex);

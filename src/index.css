@@ -1,5 +1,22 @@
 @import "tailwindcss";
 
+/* Self-hosted variable fonts: no Google dependency, works offline. */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/inter-var.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Inter Tight';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('/fonts/inter-tight-var.woff2') format('woff2');
+}
+
 :root {
   --accent-color: #10b981;
   --accent-hover: #34d399;
@@ -19,6 +36,7 @@
 
 @layer base {
   html, body {
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
     background-color: var(--app-bg);
     color: var(--ink);
     overscroll-behavior-y: none;

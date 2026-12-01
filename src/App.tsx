@@ -74,8 +74,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    applyThemeAccent(config.themeAccent);
-  }, [config.themeAccent]);
+    applyThemeAccent(config.themeAccent, config.customAccent);
+  }, [config.themeAccent, config.customAccent]);
 
   useEffect(() => {
     saveConfig(config);

@@ -1,6 +1,6 @@
 export type CategoryId = 'food' | 'airtime' | 'transport' | 'misc' | 'electricity' | 'pos';
 
-export type ThemeAccentId = 'emerald' | 'violet' | 'cyan' | 'amber' | 'rose' | 'slate';
+export type ThemeAccentId = 'emerald' | 'violet' | 'cyan' | 'amber' | 'rose' | 'slate' | 'custom';
 
 export interface ThemeAccentConfig {
   id: ThemeAccentId;
@@ -118,6 +118,8 @@ export interface AppConfig {
   soundEnabled: boolean;
   hapticEnabled: boolean;
   themeAccent: ThemeAccentId;
+  /** Accent hex used when themeAccent is "custom". */
+  customAccent?: string;
   customEmojis?: Partial<Record<CategoryId, string>>;
   dailyBudget?: number;
   statsLayout?: StatsCardLayoutItem[];

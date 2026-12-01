@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { AppConfig, ThemeAccentId } from '../types';
 import { ping, describeError } from '../utils/api';
-import { THEME_ACCENTS, applyThemeAccent } from '../utils/theme';
+import { THEME_ACCENTS, applyThemeAccent, buildCustomTheme } from '../utils/theme';
 import { triggerLightHaptic, triggerSuccessHaptic, triggerErrorHaptic } from '../utils/haptics';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -75,8 +75,14 @@ export const ConfigScreen: React.FC<Props> = ({
 
   const handleThemeChange = (themeId: ThemeAccentId) => {
     triggerLightHaptic(config.hapticEnabled);
-    applyThemeAccent(themeId);
+    applyThemeAccent(themeId, config.customAccent);
     onUpdateConfig({ themeAccent: themeId });
+  };
+
+  const handleCustomColour = (hex: string) => {
+    triggerLightHaptic(config.hapticEnabled);
+    applyThemeAccent('custom', hex);
+    onUpdateConfig({ themeAccent: 'custom', customAccent: hex });
   };
 
   const handleTestConnection = async () => {
@@ -106,7 +112,10 @@ export const ConfigScreen: React.FC<Props> = ({
     }
   };
 
-  const selectedTheme = THEME_ACCENTS.find((t) => t.id === config.themeAccent) || THEME_ACCENTS[0];
+  const selectedTheme =
+    config.themeAccent === 'custom'
+      ? buildCustomTheme(config.customAccent || '#10b981')
+      : THEME_ACCENTS.find((t) => t.id === config.themeAccent) || THEME_ACCENTS[0];
 
   return (
     <div className="w-full max-w-md mx-auto px-4 pb-28 pt-2 space-y-4">
@@ -251,6 +260,28 @@ export const ConfigScreen: React.FC<Props> = ({
                 </button>
               );
             })}
+
+            <label
+              className={`col-span-3 flex items-center gap-2.5 px-2.5 py-2 rounded-xl border transition cursor-pointer ${
+                config.themeAccent === 'custom'
+                  ? 'border-[var(--accent-border)] bg-[var(--accent-bg)]'
+                  : 'border-[var(--line)] hover:border-slate-600'
+              }`}
+            >
+              <span className="w-[18px] h-[18px] rounded-full overflow-hidden shrink-0 border border-white/20">
+                <input
+                  type="color"
+                  value={config.customAccent || '#10b981'}
+                  onChange={(e) => handleCustomColour(e.target.value)}
+                  className="w-[150%] h-[150%] -m-[25%] p-0 border-0 cursor-pointer bg-transparent"
+                  aria-label="Pick a custom accent colour"
+                />
+              </span>
+              <span className={`text-[11px] ${config.themeAccent === 'custom' ? 'text-white font-semibold' : 'text-slate-300'}`}>
+                Custom colour
+              </span>
+              <span className="ml-auto text-[10px] text-[var(--faint)] num">{config.customAccent || '#10B981'}</span>
+            </label>
           </div>
         </div>
 
