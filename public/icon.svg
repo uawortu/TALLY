@@ -1,49 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <defs>
-    <!-- Background Gradient -->
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0e1320" />
-      <stop offset="50%" stop-color="#0a0e17" />
-      <stop offset="100%" stop-color="#05080e" />
-    </linearGradient>
-
-    <!-- Neon Glow Filter -->
-    <filter id="neonGlow" x="-50%" y="-50%" width="200%" height="200%">
-      <feGaussianBlur stdDeviation="24" result="blur1" />
-      <feGaussianBlur stdDeviation="12" result="blur2" />
-      <feGaussianBlur stdDeviation="3" result="blur3" />
-      <feMerge>
-        <feMergeNode in="blur1" />
-        <feMergeNode in="blur2" />
-        <feMergeNode in="blur3" />
-        <feMergeNode in="SourceGraphic" />
-      </feMerge>
-    </filter>
-
-    <!-- Core Stroke Gradient -->
-    <linearGradient id="neonGreen" x1="0%" y1="100%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#00f59b" />
-      <stop offset="50%" stop-color="#10f5a2" />
-      <stop offset="100%" stop-color="#38ef7d" />
-    </linearGradient>
-  </defs>
-
-  <!-- Squircle Base -->
-  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
-  <rect x="10" y="10" width="492" height="492" rx="104" fill="none" stroke="#1e293b" stroke-width="3" opacity="0.4" />
-
-  <!-- Ambient background glow center -->
-  <circle cx="256" cy="256" r="140" fill="#00f59b" opacity="0.08" filter="url(#neonGlow)" />
-
-  <!-- 5-bar Tally Mark -->
-  <g stroke="url(#neonGreen)" stroke-width="32" stroke-linecap="round" filter="url(#neonGlow)">
-    <!-- 4 Vertical Stems -->
-    <line x1="154" y1="102" x2="154" y2="410" />
-    <line x1="222" y1="102" x2="222" y2="410" />
-    <line x1="290" y1="102" x2="290" y2="410" />
-    <line x1="358" y1="102" x2="358" y2="410" />
-
-    <!-- Diagonal Strike -->
-    <line x1="82" y1="360" x2="430" y2="152" />
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#0A0E16"/>
+  <path d="M132 153a28 28 0 0 1 28-28h192a28 28 0 0 1 28 28v212l-31 24-31-24-31 24-31-24-31 24-31-24-31 24-31-24z" fill="#F4F7FB"/>
+  <line x1="216" y1="180" x2="216" y2="330" stroke="#0A0E16" stroke-width="22" stroke-linecap="round"/>
+  <line x1="256" y1="180" x2="256" y2="330" stroke="#0A0E16" stroke-width="22" stroke-linecap="round"/>
+  <line x1="296" y1="180" x2="296" y2="330" stroke="#0A0E16" stroke-width="22" stroke-linecap="round"/>
+  <line x1="184" y1="326" x2="328" y2="184" stroke="#0A0E16" stroke-width="22" stroke-linecap="round"/>
 </svg>
