@@ -145,12 +145,12 @@ export const ConfigScreen: React.FC<Props> = ({
       : THEME_ACCENTS.find((t) => t.id === config.themeAccent) || THEME_ACCENTS[0];
 
   return (
-    <div className="w-full max-w-md mx-auto px-4 pb-28 pt-2 space-y-4">
+    <div className="w-full max-w-md mx-auto px-5 pb-28 pt-1 space-y-0">
       {/* 1. Webhook Endpoint */}
-      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
+      <div className="pt-5 border-t border-[var(--line)]">
         <div className="flex items-center justify-between mb-2">
           <label className="text-[11px] font-medium text-[var(--muted)] flex items-center gap-1.5">
-            <Link2 className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
+            <Link2 className="w-3.5 h-3.5" style={{ color: 'var(--faint)' }} />
             <span>Google Apps Script Webhook URL</span>
           </label>
           <button
@@ -211,9 +211,9 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 2. Google Sheet Link (Deep-Link) */}
-      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
+      <div className="pt-5 border-t border-[var(--line)]">
         <label className="block text-[11px] font-medium text-[var(--muted)] mb-2 flex items-center gap-1.5">
-          <FileSpreadsheet className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
+          <FileSpreadsheet className="w-3.5 h-3.5" style={{ color: 'var(--faint)' }} />
           <span>Google Sheet Link (Deep-Link)</span>
         </label>
         <input
@@ -229,9 +229,9 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 2b. Receipt folder */}
-      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
+      <div className="pt-5 border-t border-[var(--line)]">
         <label className="block text-[11px] font-medium text-[var(--muted)] mb-2 flex items-center gap-1.5">
-          <FolderOpen className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
+          <FolderOpen className="w-3.5 h-3.5" style={{ color: 'var(--faint)' }} />
           <span>Receipt Folder (Google Drive)</span>
         </label>
         <input
@@ -249,9 +249,9 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 3. Appearance & Preferences: Theme Accent Dropdown & Target Month */}
-      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg space-y-3.5">
+      <div className="pt-5 border-t border-[var(--line)] space-y-3.5">
         <h2 className="text-[11px] font-medium text-[var(--muted)] flex items-center gap-1.5">
-          <Palette className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
+          <Palette className="w-3.5 h-3.5" style={{ color: 'var(--faint)' }} />
           <span>Appearance & Preferences</span>
         </h2>
 
@@ -316,10 +316,10 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 4. Daily Spend Target (Daily Budget) */}
-      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg space-y-3">
+      <div className="pt-5 border-t border-[var(--line)] space-y-3">
         <div className="flex items-center justify-between">
           <label className="text-[11px] font-medium text-[var(--muted)] flex items-center gap-1.5">
-            <Target className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
+            <Target className="w-3.5 h-3.5" style={{ color: 'var(--faint)' }} />
             <span>Daily Spend Target</span>
           </label>
           <span className="font-mono text-[11px] text-slate-400 font-semibold">
@@ -352,7 +352,7 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 4b. Monthly budget (writes to the sheet) */}
-      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
+      <div className="pt-5 border-t border-[var(--line)]">
         <div className="flex items-baseline justify-between mb-2">
           <h2 className="text-[11px] font-medium text-[var(--muted)]">Monthly Budget</h2>
           <span className="text-[11px] text-[var(--faint)]">{monthLabel(activeMonth)}</span>
@@ -395,16 +395,16 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 5. Sensory Settings */}
-      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
+      <div className="pt-5 border-t border-[var(--line)]">
         <h2 className="text-[11px] font-medium text-[var(--muted)] mb-3">
           Sensory Feedback
         </h2>
 
         <div className="space-y-3">
           {/* Haptic Feedback Toggle */}
-          <div className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--app-bg)]/60 border border-[var(--line)]">
+          <div className="flex items-center justify-between py-2.5">
             <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-slate-300">
+              <div className="w-7 h-7 rounded-lg bg-[var(--app-bg)]/60 border border-[var(--line)] flex items-center justify-center text-[var(--muted)]">
                 <Smartphone
                   className="w-4 h-4"
                   style={{ color: config.hapticEnabled ? 'var(--accent-color)' : '#64748b' }}
@@ -423,14 +423,14 @@ export const ConfigScreen: React.FC<Props> = ({
                 onUpdateConfig({ hapticEnabled: nextVal });
                 if (nextVal) triggerSuccessHaptic(true);
               }}
-              className="w-12 h-6 rounded-full transition-colors relative p-0.5 cursor-pointer"
+              className="w-11 h-6 rounded-full transition-colors relative p-0.5 cursor-pointer shrink-0"
               style={{
                 backgroundColor: config.hapticEnabled ? 'var(--accent-color)' : '#334155',
               }}
             >
               <div
                 className={`w-5 h-5 rounded-full bg-white transition-transform ${
-                  config.hapticEnabled ? 'translate-x-6' : 'translate-x-0'
+                  config.hapticEnabled ? 'translate-x-5' : 'translate-x-0'
                 }`}
               />
             </button>
@@ -439,19 +439,19 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 5. Connection status */}
-      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
+      <div className="pt-5 border-t border-[var(--line)]">
         <div className="flex items-center justify-between mb-3">
           <h2 className="text-[11px] font-medium text-[var(--muted)] flex items-center gap-1.5">
-            <Cloud className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
+            <Cloud className="w-3.5 h-3.5" style={{ color: 'var(--faint)' }} />
             <span>Sheet Status</span>
           </h2>
           <span
-            className={`text-xs font-semibold px-2 py-0.5 rounded-full font-mono ${
+            className={`text-[10px] font-medium px-2 py-0.5 rounded-full ${
               snapshotError
-                ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                ? 'bg-rose-500/10 text-rose-300'
                 : lastSynced
-                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                : 'bg-slate-700/40 text-slate-300 border border-slate-600'
+                ? 'bg-[var(--accent-bg)] text-[var(--accent-text)]'
+                : 'bg-white/[.04] text-[var(--faint)]'
             }`}
           >
             {snapshotError ? 'Error' : lastSynced ? 'Synced' : 'Not loaded'}
@@ -484,7 +484,7 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 6. PWA Homescreen Install Card */}
-      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
+      <div className="pt-5 border-t border-[var(--line)]">
         <h2 className="text-[11px] font-medium text-[var(--muted)] mb-2">
           PWA Installation
         </h2>
