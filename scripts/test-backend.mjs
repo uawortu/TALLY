@@ -1026,4 +1026,16 @@ test('setting the same total twice reproduces the same split', () => {
   assert.deepEqual(after, before, `${before.join(',')} -> ${after.join(',')}`);
 });
 
+test('an explicit split writes all six category budgets', () => {
+  const res = callPost({
+    action: 'setBudget',
+    month: '2026-11',
+    split: { food: 25000, airtime: 12000, transport: 8000, misc: 15000, electricity: 3000, pos: 2000 },
+  });
+  assert.equal(res.status, 'success', res.message);
+  assert.equal(res.budget.food, 25000);
+  assert.equal(res.budget.electricity, 3000);
+  assert.equal(res.budget.total, 65000);
+});
+
 console.log(`\n${passed} passed, ${process.exitCode ? 'with failures' : '0 failed'}`);

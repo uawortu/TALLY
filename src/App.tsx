@@ -147,11 +147,12 @@ export default function App() {
   );
 
   const handleSetMonthlyBudget = useCallback(
-    async (total: number): Promise<{ ok: boolean; message?: string }> => {
+    async (split: Record<string, number>): Promise<{ ok: boolean; message?: string }> => {
       if (!config.webhookUrl.trim()) return { ok: false, message: 'Add your Apps Script URL first.' };
       if (!isOnline) return { ok: false, message: 'Setting a budget needs a connection.' };
       try {
-        const result = await setBudget(config.webhookUrl, month, total);
+        const total = Object.values(split).reduce((sum, value) => sum + (Number(value) || 0), 0);
+        const result = await setBudget(config.webhookUrl, month, split);
         setState({ status: 'ready', snapshot: result.snapshot, error: null });
         setAllMonths(null);
         showToast(`Budget for ${result.snapshot.label} set to ₦${total.toLocaleString()}`, 'success');
@@ -524,7 +525,7 @@ export default function App() {
             snapshotError={state.error}
             monthCount={allMonths?.months.length ?? null}
             activeMonth={month}
-            monthBudget={snapshot?.budget?.total ?? null}
+            monthBudget={snapshot?.budget ?? null}
             onSetMonthlyBudget={handleSetMonthlyBudget}
           />
         )}

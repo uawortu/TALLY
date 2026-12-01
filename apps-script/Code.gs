@@ -601,6 +601,14 @@ function populateMonthTab(ss, sheet, key) {
  * formats, right-aligned amounts, a soft zebra and a tinted TOTAL row.
  * Formatting only — no values are read or written here.
  */
+function trySetNumberFormat(range, format, sheetName) {
+  try {
+    range.setNumberFormat(format);
+  } catch (err) {
+    Logger.log('style ' + sheetName + ': number format skipped - ' + err.message);
+  }
+}
+
 function styleMonthTab(sheet) {
   if (!sheet || typeof sheet.setFrozenRows !== 'function' || typeof sheet.setColumnWidth !== 'function') return;
   var layout = detectLayout(sheet);
@@ -629,8 +637,11 @@ function styleMonthTab(sheet) {
     .setFontColor('#1F2937');
   sheet.getRange(first, 1, last - first + 1, 1).setHorizontalAlignment('left');
   sheet.getRange(first, 2, last - first + 1, 7).setHorizontalAlignment('right');
-  sheet.getRange(first, 2, last - first + 1, 6).setNumberFormat('"₦"#,##0');
-  sheet.getRange(first, 8, last - first + 1, 1).setNumberFormat('"₦"#,##0').setFontWeight('bold');
+  // A "typed column" (a Sheets table column) can refuse a number format. A
+  // format is cosmetic, so skip it instead of aborting the whole tab.
+  trySetNumberFormat(sheet.getRange(first, 2, last - first + 1, 6), '"₦"#,##0', sheet.getName());
+  trySetNumberFormat(sheet.getRange(first, 8, last - first + 1, 1), '"₦"#,##0', sheet.getName());
+  sheet.getRange(first, 8, last - first + 1, 1).setFontWeight('bold');
 
   for (var r = first; r <= last; r++) {
     sheet.getRange(r, 1, 1, lastCol).setBackground((r - first) % 2 === 0 ? '#FFFFFF' : '#F8FAFC');
@@ -641,9 +652,11 @@ function styleMonthTab(sheet) {
     .setBackground('#ECFDF5')
     .setFontWeight('bold')
     .setFontColor('#065F46');
-  sheet.getRange(layout.totalRow, 8, 1, 1).setNumberFormat('"₦"#,##0');
+  trySetNumberFormat(sheet.getRange(layout.totalRow, 8, 1, 1), '"₦"#,##0', sheet.getName());
 
-  sheet.setFrozenRows(layout.headerRow);
+  try { sheet.setFrozenRows(layout.headerRow); } catch (freezeErr) {
+    Logger.log('style ' + sheet.getName() + ': freeze skipped - ' + freezeErr.message);
+  }
   sheet.setColumnWidth(1, 112);
   for (var c = 2; c <= 7; c++) sheet.setColumnWidth(c, 96);
   sheet.setColumnWidth(8, 112);
@@ -1601,8 +1614,9 @@ function handleUpload(data) {
 function handleSetBudget(ss, data) {
   var parsed = parseMonthParam(data.month);
   if (!parsed) return jsonResponse({ status: 'error', message: 'Invalid month' });
+  var hasSplit = !!data.split && typeof data.split === 'object';
   var total = round2(parseCurrencyNumber(data.total));
-  if (!(total > 0) || total > 100000000) {
+  if (!hasSplit && (!(total > 0) || total > 100000000)) {
     return jsonResponse({ status: 'error', message: 'Give a budget between ₦1 and ₦100,000,000.' });
   }
 
@@ -1613,6 +1627,27 @@ function handleSetBudget(ss, data) {
 
   var row = layout.headerRow - 3;
   if (row < 1) return jsonResponse({ status: 'error', message: 'No budget row above the header in ' + sheet.getName() });
+
+  // An explicit split (six category amounts) wins over the one-total path.
+  if (hasSplit) {
+    var exact = CATEGORY_KEYS.map(function (cat) {
+      return Math.max(0, round2(parseCurrencyNumber(data.split[cat])));
+    });
+    var exactTotal = round2(exact.reduce(function (a, b) { return a + b; }, 0));
+    if (!(exactTotal > 0) || exactTotal > 100000000) {
+      return jsonResponse({ status: 'error', message: 'Give a budget between ₦1 and ₦100,000,000 in total.' });
+    }
+    CATEGORY_KEYS.forEach(function (cat, index) {
+      var col = layout.cols[cat];
+      if (col) sheet.getRange(row, col).setValue(exact[index]);
+    });
+    var totalColumn = layout.cols.total || 8;
+    trySetNumberFormat(sheet.getRange(row, totalColumn), '[$₦]#,##0', sheet.getName());
+    sheet.getRange(row, totalColumn).setValue('=SUM(B' + row + ':G' + row + ')');
+    SpreadsheetApp.flush();
+    var exactSnapshot = buildSnapshot(ss, parsed.key);
+    return jsonResponse({ status: 'success', month: parsed.key, budget: exactSnapshot.budget, snapshot: exactSnapshot });
+  }
 
   var current = CATEGORY_KEYS.map(function (cat) {
     var col = layout.cols[cat];

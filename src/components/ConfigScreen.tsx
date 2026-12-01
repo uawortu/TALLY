@@ -13,7 +13,7 @@ import {
   Target,
   FolderOpen,
 } from 'lucide-react';
-import { AppConfig, ThemeAccentId } from '../types';
+import { AppConfig, SheetBudget, ThemeAccentId } from '../types';
 import { ping, describeError } from '../utils/api';
 import { THEME_ACCENTS, applyThemeAccent, buildCustomTheme } from '../utils/theme';
 import { monthLabel } from '../utils/dates';
@@ -27,9 +27,18 @@ interface Props {
   snapshotError: string | null;
   monthCount: number | null;
   activeMonth: string;
-  monthBudget: number | null;
-  onSetMonthlyBudget: (total: number) => Promise<{ ok: boolean; message?: string }>;
+  monthBudget: SheetBudget | null;
+  onSetMonthlyBudget: (split: Record<string, number>) => Promise<{ ok: boolean; message?: string }>;
 }
+
+const BUDGET_FIELDS: Array<{ key: keyof SheetBudget; label: string }> = [
+  { key: 'food', label: 'Food' },
+  { key: 'airtime', label: 'Airtime' },
+  { key: 'transport', label: 'Transport' },
+  { key: 'misc', label: 'Misc' },
+  { key: 'electricity', label: 'Power' },
+  { key: 'pos', label: 'POS' },
+];
 
 export const ConfigScreen: React.FC<Props> = ({
   config,
@@ -51,23 +60,34 @@ export const ConfigScreen: React.FC<Props> = ({
   }>({ loading: false });
 
   const [showScriptModal, setShowScriptModal] = useState(false);
-  const [budgetInput, setBudgetInput] = useState(monthBudget ? String(monthBudget) : '');
+  const [budgetParts, setBudgetParts] = useState<Record<string, string>>({});
   const [budgetSaving, setBudgetSaving] = useState(false);
   const [budgetMessage, setBudgetMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    setBudgetInput(monthBudget ? String(monthBudget) : '');
+    setBudgetParts({
+      food: monthBudget ? String(monthBudget.food ?? '') : '',
+      airtime: monthBudget ? String(monthBudget.airtime ?? '') : '',
+      transport: monthBudget ? String(monthBudget.transport ?? '') : '',
+      misc: monthBudget ? String(monthBudget.misc ?? '') : '',
+      electricity: monthBudget ? String(monthBudget.electricity ?? '') : '',
+      pos: monthBudget ? String(monthBudget.pos ?? '') : '',
+    });
     setBudgetMessage(null);
   }, [monthBudget, activeMonth]);
 
   const handleSaveBudget = async () => {
-    const value = parseFloat(budgetInput.replace(/[^0-9.]/g, ''));
-    if (!value || value <= 0) {
-      setBudgetMessage('Enter an amount above zero.');
+    const split: Record<string, number> = {};
+    BUDGET_FIELDS.forEach((field) => {
+      split[field.key] = parseFloat((budgetParts[field.key] || '').replace(/[^0-9.]/g, '')) || 0;
+    });
+    const total = Object.values(split).reduce((sum, value) => sum + value, 0);
+    if (total <= 0) {
+      setBudgetMessage('Enter at least one amount.');
       return;
     }
     setBudgetSaving(true);
-    const result = await onSetMonthlyBudget(value);
+    const result = await onSetMonthlyBudget(split);
     setBudgetSaving(false);
     setBudgetMessage(result.ok ? 'Saved to the sheet.' : result.message || 'Could not save.');
   };
@@ -358,21 +378,36 @@ export const ConfigScreen: React.FC<Props> = ({
           <span className="text-[11px] text-[var(--faint)]">{monthLabel(activeMonth)}</span>
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1">
-            <span className="absolute left-3 top-2 text-xs text-[var(--faint)]">₦</span>
-            <input
-              type="number"
-              inputMode="numeric"
-              value={budgetInput}
-              onChange={(e) => {
-                setBudgetInput(e.target.value);
-                setBudgetMessage(null);
-              }}
-              placeholder={monthBudget ? String(monthBudget) : '77000'}
-              className="w-full bg-[var(--app-bg)]/90 border border-[var(--line)] focus:border-[var(--accent-border)] rounded-xl pl-7 pr-3 py-2 text-xs num text-[var(--ink)] placeholder:text-[var(--faint)] focus:outline-none transition"
-            />
-          </div>
+        <div className="grid grid-cols-2 gap-x-4">
+          {BUDGET_FIELDS.map((field) => (
+            <label
+              key={field.key}
+              className="flex items-center justify-between gap-2 py-1.5 border-b border-[var(--line)]"
+            >
+              <span className="text-[10.5px] text-[var(--muted)]">{field.label}</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                value={budgetParts[field.key] || ''}
+                onChange={(e) => {
+                  setBudgetParts((prev) => ({ ...prev, [field.key]: e.target.value }));
+                  setBudgetMessage(null);
+                }}
+                placeholder="0"
+                className="w-20 bg-transparent text-right text-[11px] num text-[var(--ink)] placeholder:text-[var(--faint)] focus:outline-none"
+              />
+            </label>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between mt-3">
+          <span className="text-[10.5px] text-[var(--faint)] num">
+            Total ₦
+            {BUDGET_FIELDS.reduce(
+              (sum, field) => sum + (parseFloat((budgetParts[field.key] || '').replace(/[^0-9.]/g, '')) || 0),
+              0
+            ).toLocaleString()}
+          </span>
           <button
             type="button"
             onClick={handleSaveBudget}
@@ -385,7 +420,7 @@ export const ConfigScreen: React.FC<Props> = ({
         </div>
 
         <p className="text-[10px] text-[var(--faint)] mt-2 leading-relaxed">
-          Writes the total into row 3 of the month tab; the six categories keep their current proportions.
+          Writes the six amounts into row 3 of the month tab. The hero uses their total.
         </p>
         {budgetMessage && (
           <p className="text-[10px] mt-1" style={{ color: budgetMessage.startsWith('Saved') ? 'var(--accent-text)' : '#fb8fa0' }}>
