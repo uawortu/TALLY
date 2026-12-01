@@ -17,6 +17,7 @@ import {
   fetchSnapshot,
   reconcileMonth,
   sendEntries,
+  setBudget,
   uploadReceipt,
 } from './utils/api';
 import { applyThemeAccent } from './utils/theme';
@@ -143,6 +144,25 @@ export default function App() {
       }
     },
     [config.webhookUrl, config.hapticEnabled, isOnline, showToast]
+  );
+
+  const handleSetMonthlyBudget = useCallback(
+    async (total: number): Promise<{ ok: boolean; message?: string }> => {
+      if (!config.webhookUrl.trim()) return { ok: false, message: 'Add your Apps Script URL first.' };
+      if (!isOnline) return { ok: false, message: 'Setting a budget needs a connection.' };
+      try {
+        const result = await setBudget(config.webhookUrl, month, total);
+        setState({ status: 'ready', snapshot: result.snapshot, error: null });
+        setAllMonths(null);
+        showToast(`Budget for ${result.snapshot.label} set to ₦${total.toLocaleString()}`, 'success');
+        return { ok: true };
+      } catch (err) {
+        const message = describeError(err);
+        showToast(message, 'error', 5000);
+        return { ok: false, message };
+      }
+    },
+    [config.webhookUrl, isOnline, month, showToast]
   );
 
   const handleReconcile = useCallback(async () => {
@@ -503,6 +523,9 @@ export default function App() {
             lastSynced={snapshot?.fetchedAt || null}
             snapshotError={state.error}
             monthCount={allMonths?.months.length ?? null}
+            activeMonth={month}
+            monthBudget={snapshot?.budget?.total ?? null}
+            onSetMonthlyBudget={handleSetMonthlyBudget}
           />
         )}
       </main>

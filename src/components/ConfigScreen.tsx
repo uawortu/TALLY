@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Link2,
   CheckCircle2,
@@ -16,6 +16,7 @@ import {
 import { AppConfig, ThemeAccentId } from '../types';
 import { ping, describeError } from '../utils/api';
 import { THEME_ACCENTS, applyThemeAccent, buildCustomTheme } from '../utils/theme';
+import { monthLabel } from '../utils/dates';
 import { triggerLightHaptic, triggerSuccessHaptic, triggerErrorHaptic } from '../utils/haptics';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -25,6 +26,9 @@ interface Props {
   lastSynced: string | null;
   snapshotError: string | null;
   monthCount: number | null;
+  activeMonth: string;
+  monthBudget: number | null;
+  onSetMonthlyBudget: (total: number) => Promise<{ ok: boolean; message?: string }>;
 }
 
 export const ConfigScreen: React.FC<Props> = ({
@@ -33,6 +37,9 @@ export const ConfigScreen: React.FC<Props> = ({
   lastSynced,
   snapshotError,
   monthCount,
+  activeMonth,
+  monthBudget,
+  onSetMonthlyBudget,
 }) => {
   const [webhookInput, setWebhookInput] = useState(config.webhookUrl);
   const [sheetUrlInput, setSheetUrlInput] = useState(config.sheetUrl);
@@ -44,6 +51,26 @@ export const ConfigScreen: React.FC<Props> = ({
   }>({ loading: false });
 
   const [showScriptModal, setShowScriptModal] = useState(false);
+  const [budgetInput, setBudgetInput] = useState(monthBudget ? String(monthBudget) : '');
+  const [budgetSaving, setBudgetSaving] = useState(false);
+  const [budgetMessage, setBudgetMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    setBudgetInput(monthBudget ? String(monthBudget) : '');
+    setBudgetMessage(null);
+  }, [monthBudget, activeMonth]);
+
+  const handleSaveBudget = async () => {
+    const value = parseFloat(budgetInput.replace(/[^0-9.]/g, ''));
+    if (!value || value <= 0) {
+      setBudgetMessage('Enter an amount above zero.');
+      return;
+    }
+    setBudgetSaving(true);
+    const result = await onSetMonthlyBudget(value);
+    setBudgetSaving(false);
+    setBudgetMessage(result.ok ? 'Saved to the sheet.' : result.message || 'Could not save.');
+  };
   const [dailyBudgetInput, setDailyBudgetInput] = useState<string>(
     config.dailyBudget && config.dailyBudget > 0 ? String(config.dailyBudget) : ''
   );
@@ -322,6 +349,49 @@ export const ConfigScreen: React.FC<Props> = ({
         <p className="text-[11px] text-slate-400 leading-relaxed">
           Warns on the Log screen when you approach (≥80%) or exceed (≥100%) your daily expenditure target.
         </p>
+      </div>
+
+      {/* 4b. Monthly budget (writes to the sheet) */}
+      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
+        <div className="flex items-baseline justify-between mb-2">
+          <h2 className="text-[11px] font-medium text-[var(--muted)]">Monthly Budget</h2>
+          <span className="text-[11px] text-[var(--faint)]">{monthLabel(activeMonth)}</span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <span className="absolute left-3 top-2 text-xs text-[var(--faint)]">₦</span>
+            <input
+              type="number"
+              inputMode="numeric"
+              value={budgetInput}
+              onChange={(e) => {
+                setBudgetInput(e.target.value);
+                setBudgetMessage(null);
+              }}
+              placeholder={monthBudget ? String(monthBudget) : '77000'}
+              className="w-full bg-[var(--app-bg)]/90 border border-[var(--line)] focus:border-[var(--accent-border)] rounded-xl pl-7 pr-3 py-2 text-xs num text-[var(--ink)] placeholder:text-[var(--faint)] focus:outline-none transition"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={handleSaveBudget}
+            disabled={budgetSaving}
+            className="px-3.5 py-2 rounded-xl text-[11px] font-semibold transition disabled:opacity-60 cursor-pointer"
+            style={{ backgroundColor: 'var(--accent-color)', color: 'var(--accent-ink)' }}
+          >
+            {budgetSaving ? 'Saving…' : 'Set'}
+          </button>
+        </div>
+
+        <p className="text-[10px] text-[var(--faint)] mt-2 leading-relaxed">
+          Writes the total into row 3 of the month tab; the six categories keep their current proportions.
+        </p>
+        {budgetMessage && (
+          <p className="text-[10px] mt-1" style={{ color: budgetMessage.startsWith('Saved') ? 'var(--accent-text)' : '#fb8fa0' }}>
+            {budgetMessage}
+          </p>
+        )}
       </div>
 
       {/* 5. Sensory Settings */}

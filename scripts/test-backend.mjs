@@ -1000,4 +1000,22 @@ test('repair removes a duplicate backfill row and moves a misfiled date', () => 
   assert.equal(moved[1], '2026-09');
 });
 
+console.log('Backend: monthly budget');
+
+test('setting a budget scales the row and returns the new total', () => {
+  const res = callPost({ action: 'setBudget', month: '2026-11', total: 60000 });
+  assert.equal(res.status, 'success');
+  assert.equal(res.budget.total, 60000);
+  const sheet = ss.getSheetByName('NOVEMBER 2026');
+  const cells = [2, 3, 4, 5, 6, 7].map((col) => Number(sheet.getCell(3, col)) || 0);
+  assert.equal(cells.reduce((a, b) => a + b, 0), 60000, cells.join(','));
+  assert.match(String(sheet.getCell(3, 8)), /^=SUM/);
+});
+
+test('a budget of zero is rejected instead of blanking the row', () => {
+  const res = callPost({ action: 'setBudget', month: '2026-11', total: 0 });
+  assert.equal(res.status, 'error');
+  assert.match(res.message, /between/i);
+});
+
 console.log(`\n${passed} passed, ${process.exitCode ? 'with failures' : '0 failed'}`);

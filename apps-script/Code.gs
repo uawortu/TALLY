@@ -1368,6 +1368,7 @@ function doPost(e) {
     if (action === 'delete') return handleDelete(ss, data);
     if (action === 'upload') return handleUpload(data);
     if (action === 'reconcile') return handleReconcile(ss, data);
+    if (action === 'setBudget') return handleSetBudget(ss, data);
 
     return jsonResponse({ status: 'error', message: 'Unknown action: ' + action });
   } catch (err) {
@@ -1590,6 +1591,56 @@ function handleUpload(data) {
     url: 'https://drive.google.com/file/d/' + fileId + '/view',
     thumbnail: 'https://drive.google.com/thumbnail?id=' + fileId + '&sz=w1000'
   });
+}
+
+/**
+ * Sets a month's budget from one total. The six category targets keep their
+ * current proportions (or the template's shape when the row is empty), so the
+ * breakdown stays meaningful while the total is whatever the month allows.
+ */
+function handleSetBudget(ss, data) {
+  var parsed = parseMonthParam(data.month);
+  if (!parsed) return jsonResponse({ status: 'error', message: 'Invalid month' });
+  var total = round2(parseCurrencyNumber(data.total));
+  if (!(total > 0) || total > 100000000) {
+    return jsonResponse({ status: 'error', message: 'Give a budget between ₦1 and ₦100,000,000.' });
+  }
+
+  var sheet = findMonthSheet(ss, parsed.key);
+  if (!sheet) return jsonResponse({ status: 'error', message: 'No tab for ' + monthLabel(parsed.key) });
+  var layout = detectLayout(sheet);
+  if (!layout) return jsonResponse({ status: 'error', message: 'Unrecognised layout in ' + sheet.getName() });
+
+  var row = layout.headerRow - 3;
+  if (row < 1) return jsonResponse({ status: 'error', message: 'No budget row above the header in ' + sheet.getName() });
+
+  var current = CATEGORY_KEYS.map(function (cat) {
+    var col = layout.cols[cat];
+    return col ? Math.max(0, round2(parseCurrencyNumber(sheet.getRange(row, col).getValue()))) : 0;
+  });
+  var sum = current.reduce(function (a, b) { return a + b; }, 0);
+  var ratios = sum > 0 ? current.map(function (v) { return v / sum; }) : [0.35, 0.2, 0.13, 0.26, 0, 0.06];
+
+  var split = ratios.map(function (ratio) { return Math.floor(total * ratio); });
+  var remainder = round2(total - split.reduce(function (a, b) { return a + b; }, 0));
+  var largest = 0;
+  for (var i = 1; i < split.length; i++) if (split[i] > split[largest]) largest = i;
+  split[largest] = round2(split[largest] + remainder);
+
+  CATEGORY_KEYS.forEach(function (cat, index) {
+    var col = layout.cols[cat];
+    if (col) sheet.getRange(row, col).setValue(split[index]);
+  });
+
+  var totalCol = layout.cols.total || 8;
+  sheet
+    .getRange(row, totalCol)
+    .setValue('=SUM(B' + row + ':G' + row + ')')
+    .setNumberFormat('[$₦]#,##0');
+  SpreadsheetApp.flush();
+
+  var snapshot = buildSnapshot(ss, parsed.key);
+  return jsonResponse({ status: 'success', month: parsed.key, budget: snapshot.budget, snapshot: snapshot });
 }
 
 /* ------------------------------------------------------------------ */

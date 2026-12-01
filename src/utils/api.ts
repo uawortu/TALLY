@@ -262,6 +262,23 @@ export async function reconcileMonth(webhookUrl: string, monthKey: string): Prom
   };
 }
 
+export interface BudgetResult {
+  snapshot: MonthSnapshot;
+  budget: MonthSnapshot['budget'];
+}
+
+/** Sets a month's total budget; the backend keeps the category proportions. */
+export async function setBudget(webhookUrl: string, monthKey: string, total: number): Promise<BudgetResult> {
+  const url = endpoint(webhookUrl);
+  const data = await request(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'setBudget', month: monthKey, total }),
+  });
+  if (!data.snapshot) throw new ApiError('parse', 'The sheet did not return the month after setting the budget.');
+  return { snapshot: data.snapshot as MonthSnapshot, budget: data.snapshot.budget };
+}
+
 export interface UploadResult {
   url: string;
   viewUrl: string;
