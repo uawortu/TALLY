@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { Check, Sparkles, Layers, AlertCircle, ArrowRight, Target, Camera, X, ImageIcon, RefreshCw, Calendar } from 'lucide-react';
+import { Sparkles, Layers, AlertCircle, Camera, X, RefreshCw, Calendar, Utensils, Smartphone, Car, Package, Zap, CreditCard } from 'lucide-react';
 import { CategoryId, ExpenseEntry, NewExpenseEntry } from '../types';
 import { CATEGORIES, CATEGORY_MAP } from '../utils/categories';
 import { evaluateExpression, formatNaira } from '../utils/math';
@@ -15,6 +15,15 @@ interface Props {
   dailyBudget?: number;
   transactions?: ExpenseEntry[];
 }
+
+const CATEGORY_ICONS: Record<string, React.ComponentType<{ className?: string; strokeWidth?: number }>> = {
+  food: Utensils,
+  airtime: Smartphone,
+  transport: Car,
+  misc: Package,
+  electricity: Zap,
+  pos: CreditCard,
+};
 
 function newEntryId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -303,8 +312,16 @@ export const LogScreen: React.FC<Props> = ({
     setTimeout(() => setJustLogged(false), 450);
   };
 
+  const saveLabel = (() => {
+    const [y, m] = selectedDate.split('-').map(Number);
+    if (!y || !m) return '';
+    return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  })();
+
+  const ctaAmount = evaluatedAmount?.value ?? 0;
+
   return (
-    <div className="w-full max-w-md mx-auto px-4 pb-24 pt-2">
+    <div className="w-full max-w-md mx-auto px-5 pb-24 pt-1">
       <input
         ref={fileInputRef}
         type="file"
@@ -314,63 +331,45 @@ export const LogScreen: React.FC<Props> = ({
         onChange={handleReceiptFileChange}
       />
 
-      {/* 1. Date: today, yesterday, or any earlier day */}
-      <div className="flex items-center justify-center gap-1.5 mb-4">
-        <div className="bg-[#1e293b]/90 p-1 rounded-2xl border border-slate-700/80 flex items-center shadow-inner flex-1">
+      {/* Date */}
+      <div className="flex items-center gap-1.5 mb-6">
+        <div className="flex flex-1 items-center gap-1 p-1 rounded-2xl border border-[var(--line)] bg-[var(--panel)]/60">
           <button
             type="button"
             onClick={() => {
               triggerLightHaptic(hapticEnabled);
               setSelectedDate(dateInfo.todayIso);
             }}
-            className={`flex-1 py-1.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              selectedDate === dateInfo.todayIso
-                ? 'text-white shadow-md'
-                : 'text-slate-400 hover:text-slate-200'
+            className={`flex-1 py-1.5 rounded-xl text-[11px] font-medium transition cursor-pointer ${
+              selectedDate === dateInfo.todayIso ? 'text-[var(--accent-ink)]' : 'text-[var(--muted)]'
             }`}
-            style={
-              selectedDate === dateInfo.todayIso
-                ? { backgroundColor: 'var(--accent-color)' }
-                : undefined
-            }
+            style={selectedDate === dateInfo.todayIso ? { backgroundColor: 'var(--accent-color)' } : undefined}
           >
-            <span>Today</span>
-            <span className="text-[10px] opacity-80 font-mono">({dateInfo.todayLabel})</span>
+            Today
+            <span className={`block text-[9px] font-normal mt-0.5 ${selectedDate === dateInfo.todayIso ? 'opacity-70' : 'text-[var(--faint)]'}`}>
+              {dateInfo.todayLabel}
+            </span>
           </button>
-
           <button
             type="button"
             onClick={() => {
               triggerLightHaptic(hapticEnabled);
               setSelectedDate(dateInfo.yesterdayIso);
             }}
-            className={`flex-1 py-1.5 px-3 rounded-xl text-xs font-semibold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              selectedDate === dateInfo.yesterdayIso
-                ? 'text-white shadow-md'
-                : 'text-slate-400 hover:text-slate-200'
+            className={`flex-1 py-1.5 rounded-xl text-[11px] font-medium transition cursor-pointer ${
+              selectedDate === dateInfo.yesterdayIso ? 'text-[var(--accent-ink)]' : 'text-[var(--muted)]'
             }`}
-            style={
-              selectedDate === dateInfo.yesterdayIso
-                ? { backgroundColor: 'var(--accent-color)' }
-                : undefined
-            }
+            style={selectedDate === dateInfo.yesterdayIso ? { backgroundColor: 'var(--accent-color)' } : undefined}
           >
-            <span>Yesterday</span>
-            <span className="text-[10px] opacity-80 font-mono">({dateInfo.yesterdayLabel})</span>
+            Yesterday
+            <span className={`block text-[9px] font-normal mt-0.5 ${selectedDate === dateInfo.yesterdayIso ? 'opacity-70' : 'text-[var(--faint)]'}`}>
+              {dateInfo.yesterdayLabel}
+            </span>
           </button>
         </div>
 
         <label
-          className={`relative shrink-0 px-3 py-2.5 rounded-2xl border text-xs font-semibold transition cursor-pointer ${
-            selectedDate !== dateInfo.todayIso && selectedDate !== dateInfo.yesterdayIso
-              ? 'text-slate-950 border-transparent'
-              : 'bg-[#1e293b] text-slate-300 border-slate-700 hover:bg-slate-700'
-          }`}
-          style={
-            selectedDate !== dateInfo.todayIso && selectedDate !== dateInfo.yesterdayIso
-              ? { backgroundColor: 'var(--accent-color)' }
-              : undefined
-          }
+          className="relative shrink-0 w-[46px] h-[46px] rounded-2xl border border-[var(--line)] flex items-center justify-center text-[var(--faint)] cursor-pointer"
           title="Pick another date"
         >
           <input
@@ -381,109 +380,15 @@ export const LogScreen: React.FC<Props> = ({
             className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
             aria-label="Pick another date"
           />
-          <span className="flex items-center gap-1">
-            <Calendar className="w-3.5 h-3.5" />
-            <span className="font-mono text-[10px]">
-              {selectedDate !== dateInfo.todayIso && selectedDate !== dateInfo.yesterdayIso
-                ? new Date(`${selectedDate}T12:00:00`).toLocaleDateString(undefined, {
-                    day: 'numeric',
-                    month: 'short',
-                  })
-                : 'Date'}
-            </span>
-          </span>
+          <Calendar className="w-4 h-4" />
         </label>
       </div>
 
-      {/* Daily Budget Monitoring Indicator (if configured) */}
-      {budgetInfo && (
-        <div
-          className={`mb-3.5 p-3 rounded-2xl border transition-all shadow-sm ${
-            budgetInfo.isExceeded
-              ? 'bg-rose-950/40 border-rose-500/50 text-rose-200'
-              : budgetInfo.isApproaching
-              ? 'bg-amber-950/40 border-amber-500/50 text-amber-200'
-              : 'bg-[#1e293b]/70 border-slate-700/70 text-slate-300'
-          }`}
-        >
-          <div className="flex items-center justify-between text-xs mb-1.5 font-medium">
-            <span className="flex items-center gap-1.5">
-              <Target
-                className="w-3.5 h-3.5"
-                style={{
-                  color: budgetInfo.isExceeded
-                    ? '#f43f5e'
-                    : budgetInfo.isApproaching
-                    ? '#f59e0b'
-                    : 'var(--accent-color)',
-                }}
-              />
-              <span className="font-semibold text-white">
-                {budgetInfo.isExceeded
-                  ? 'Daily Limit Exceeded'
-                  : budgetInfo.isApproaching
-                  ? 'Approaching Daily Limit'
-                  : 'Daily Spend Target'}
-              </span>
-            </span>
-
-            <span className="font-mono text-[11px] font-bold">
-              ₦{formatNaira(budgetInfo.spent)} / ₦{formatNaira(budgetInfo.dailyBudget)}
-              <span className="ml-1 opacity-75">({budgetInfo.percent}%)</span>
-            </span>
-          </div>
-
-          {/* Mini progress bar */}
-          <div className="w-full h-1.5 bg-slate-900 rounded-full overflow-hidden mb-1.5">
-            <div
-              className={`h-full rounded-full transition-all duration-500 ${
-                budgetInfo.isExceeded
-                  ? 'bg-rose-500'
-                  : budgetInfo.isApproaching
-                  ? 'bg-amber-500'
-                  : 'bg-emerald-500'
-              }`}
-              style={{
-                width: `${Math.min(100, budgetInfo.percent)}%`,
-                backgroundColor:
-                  !budgetInfo.isExceeded && !budgetInfo.isApproaching
-                    ? 'var(--accent-color)'
-                    : undefined,
-              }}
-            />
-          </div>
-
-          <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono">
-            <span>
-              {budgetInfo.isExceeded
-                ? `Exceeded by ₦${formatNaira(budgetInfo.spent - budgetInfo.dailyBudget)}`
-                : `₦${formatNaira(budgetInfo.remaining)} remaining today`}
-            </span>
-            <span className="opacity-75">Today's Spend</span>
-          </div>
-        </div>
-      )}
-
-      {/* 2. Amount Input Card with Live Math Evaluation & Naira Symbol */}
-      <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-5 shadow-xl relative overflow-hidden mb-3">
-        <div className="flex items-center justify-between text-xs text-slate-400 font-medium mb-1">
-          <span>Amount</span>
-          {evaluatedAmount && evaluatedAmount.value !== null && evaluatedAmount.value > 0 && (
-            <span className="font-mono text-emerald-400 font-semibold text-xs flex items-center gap-1 animate-in fade-in">
-              <Check className="w-3 h-3 stroke-[3]" />
-              = ₦{formatNaira(evaluatedAmount.value)}
-            </span>
-          )}
-        </div>
-
-        <div className="relative flex items-center">
-          <span
-            className="text-3xl font-extrabold select-none mr-2 font-mono"
-            style={{ color: 'var(--accent-color)' }}
-          >
-            ₦
-          </span>
-
+      {/* Amount */}
+      <div className="text-center">
+        <div className="text-[11px] text-[var(--muted)] mb-1.5">How much?</div>
+        <div className="flex items-baseline justify-center gap-1.5">
+          <span className="text-[24px] text-[#7f8da1] leading-none">₦</span>
           <input
             ref={amountInputRef}
             type="text"
@@ -499,105 +404,110 @@ export const LogScreen: React.FC<Props> = ({
                 noteInputRef.current?.focus();
               }
             }}
-            placeholder="0 or 2500+1200"
-            className="w-full bg-transparent text-3xl font-extrabold text-white placeholder-slate-600 focus:outline-none font-mono tracking-tight"
+            placeholder="0"
+            style={{ width: `${Math.max(1, (amountStr || '0').length)}ch` }}
+            className="display num bg-transparent text-[56px] leading-none text-center text-[var(--ink)] placeholder:text-[#27303d] focus:outline-none tracking-tight min-w-[1ch]"
           />
         </div>
-
-        {evaluatedAmount?.error && (
-          <p className="text-[11px] text-rose-400 mt-1 font-mono">{evaluatedAmount.error}</p>
-        )}
+        <div className="text-[10px] text-[var(--faint)] mt-2 h-4">
+          {evaluatedAmount?.error ? (
+            <span className="text-rose-300">{evaluatedAmount.error}</span>
+          ) : ctaAmount > 0 ? (
+            <span className="num">= ₦{formatNaira(ctaAmount)}</span>
+          ) : (
+            'Tap a category, add a note, log it'
+          )}
+        </div>
       </div>
 
-      {/* 3. Quick-Add Amount Chips: [+100], [+200], [+500], [+1000], [+2000], [Clear] */}
-      <div className="grid grid-cols-6 gap-1.5 mb-4">
+      {/* Quick add */}
+      <div className="flex items-center justify-center gap-1.5 mt-2 mb-6">
         {[100, 200, 500, 1000, 2000].map((val) => (
           <button
             key={val}
             type="button"
             onClick={() => handleQuickAdd(val)}
-            className="py-2 px-1 rounded-xl bg-[#1e293b]/90 hover:bg-slate-700 active:scale-95 border border-slate-700 text-slate-200 text-xs font-mono font-bold transition flex items-center justify-center shadow-sm cursor-pointer"
+            className="px-2.5 py-1 rounded-full border border-[var(--line)] text-[10px] text-[var(--muted)] hover:text-[var(--ink)] transition cursor-pointer num"
           >
             +{val >= 1000 ? `${val / 1000}k` : val}
           </button>
         ))}
-
-        <button
-          type="button"
-          onClick={handleClearAmount}
-          className="py-2 px-1 rounded-xl bg-slate-800/80 hover:bg-rose-950/40 hover:border-rose-700/50 active:scale-95 border border-slate-700 text-slate-400 hover:text-rose-400 text-xs font-semibold transition flex items-center justify-center cursor-pointer"
-        >
-          Clear
-        </button>
+        {amountStr && (
+          <button
+            type="button"
+            onClick={handleClearAmount}
+            className="px-2 py-1 text-[10px] text-[var(--faint)] hover:text-rose-300 transition cursor-pointer"
+          >
+            Clear
+          </button>
+        )}
       </div>
 
-      {/* 4. Category Selector (2x3 Grid with High-Contrast Selected State) */}
-      <div className="mb-4">
-        <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-          Category
-        </label>
-        <div className="grid grid-cols-3 gap-2">
-          {activeCategories.map((cat) => {
-            const isSelected = selectedCategory === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => handleCategorySelect(cat.id)}
-                className={`py-3 px-2 rounded-2xl flex flex-col items-center justify-center gap-1 transition-all duration-200 cursor-pointer border ${
-                  isSelected
-                    ? 'shadow-md scale-[1.02]'
-                    : 'bg-[#1e293b]/80 border-slate-700/70 text-slate-300 hover:bg-slate-800'
-                }`}
-                style={
-                  isSelected
-                    ? {
-                        backgroundColor: 'var(--accent-bg)',
-                        borderColor: 'var(--accent-color)',
-                        color: '#ffffff',
-                        boxShadow: '0 0 16px var(--accent-ring)',
-                      }
-                    : undefined
-                }
-              >
-                <span className="text-xl select-none">{cat.emoji}</span>
-                <span className="text-xs font-bold truncate max-w-full tracking-tight">
-                  {cat.name}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+      {/* Categories */}
+      <div className="grid grid-cols-3 gap-1.5 mb-6">
+        {activeCategories.map((cat) => {
+          const isSelected = selectedCategory === cat.id;
+          return (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => handleCategorySelect(cat.id)}
+              className={`flex flex-col items-center gap-1.5 py-2.5 rounded-2xl border transition cursor-pointer ${
+                isSelected
+                  ? 'bg-[var(--accent-bg)] border-[var(--accent-border)]'
+                  : 'border-transparent hover:bg-white/[.03]'
+              }`}
+            >
+              {(() => {
+                const Icon = CATEGORY_ICONS[cat.id] || Package;
+                return (
+                  <span
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center border ${
+                      isSelected
+                        ? 'bg-[var(--accent-bg)] border-[var(--accent-border)] text-[var(--accent-text)]'
+                        : 'bg-[var(--panel)] border-[var(--line)] text-[var(--muted)]'
+                    }`}
+                  >
+                    <Icon className="w-[15px] h-[15px]" strokeWidth={1.7} />
+                  </span>
+                );
+              })()}
+              <span className={`text-[10px] ${isSelected ? 'text-[var(--ink)]' : 'text-[var(--muted)]'}`}>
+                {cat.name}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* 5. Note / Details Input with Receipt Camera Button */}
-      <div className="mb-4">
+      {/* Note */}
+      <div className="mb-1">
         <div className="flex items-center justify-between mb-1.5">
-          <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1">
-            <span>Note / Details</span>
-            <span className="text-rose-400 font-bold">*</span>
+          <label className="text-[10px] text-[var(--faint)]">
+            Note <span className="text-rose-400/80">*</span>
           </label>
-
-          {/* Auto-Split toggle indicator */}
           <button
             type="button"
             onClick={() => {
               triggerLightHaptic(hapticEnabled);
               setAutoSplitEnabled(!autoSplitEnabled);
             }}
-            className={`text-[10px] font-mono px-2 py-0.5 rounded-full border transition flex items-center gap-1 cursor-pointer ${
+            className={`text-[9px] px-2 py-0.5 rounded-full border transition flex items-center gap-1 cursor-pointer ${
               autoSplitEnabled
-                ? 'bg-cyan-950/80 text-cyan-300 border-cyan-500/40'
-                : 'bg-slate-800 text-slate-500 border-slate-700'
+                ? 'text-[var(--accent-text)] border-[var(--accent-border)] bg-[var(--accent-bg)]'
+                : 'text-[var(--faint)] border-[var(--line)]'
             }`}
           >
             <Layers className="w-2.5 h-2.5" />
-            <span>Split: {autoSplitEnabled ? 'ON' : 'OFF'}</span>
+            Split {autoSplitEnabled ? 'on' : 'off'}
           </button>
         </div>
 
-        {/* Input container with camera attachment button */}
-        <div className="relative flex items-center">
+        <div
+          className={`flex items-center gap-3 border-b pb-2.5 transition ${
+            isNoteEmpty && errorMessage ? 'border-rose-500/70' : 'border-[var(--line-strong)] focus-within:border-[var(--accent-border)]'
+          }`}
+        >
           <input
             ref={noteInputRef}
             type="text"
@@ -612,12 +522,8 @@ export const LogScreen: React.FC<Props> = ({
                 handleSubmit();
               }
             }}
-            placeholder="e.g., shawarma and drink or 1200 shawarma, 300 keke"
-            className={`w-full bg-[#1e293b]/90 border rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none transition shadow-sm ${
-              isNoteEmpty && errorMessage
-                ? 'border-rose-500/80 ring-2 ring-rose-500/30'
-                : 'border-slate-700 focus:border-slate-500'
-            }`}
+            placeholder="What was it for?"
+            className="flex-1 bg-transparent text-[12.5px] text-[var(--ink)] placeholder:text-[var(--faint)] focus:outline-none"
           />
 
           <button
@@ -627,10 +533,8 @@ export const LogScreen: React.FC<Props> = ({
               fileInputRef.current?.click();
             }}
             disabled={isCompressingReceipt}
-            className={`absolute right-2 p-1.5 rounded-lg transition cursor-pointer flex items-center justify-center ${
-              receiptImage
-                ? 'bg-cyan-500 text-slate-950 hover:bg-cyan-400 shadow-sm'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-700/80'
+            className={`p-1.5 transition cursor-pointer disabled:opacity-60 ${
+              receiptImage ? 'text-[var(--accent-text)]' : 'text-[var(--faint)] hover:text-[var(--muted)]'
             }`}
             title="Attach a receipt photo"
           >
@@ -639,26 +543,16 @@ export const LogScreen: React.FC<Props> = ({
         </div>
 
         {receiptImage && (
-          <div className="mt-2.5 flex items-center justify-between p-2 rounded-xl bg-slate-900/90 border border-cyan-500/40">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <img
-                src={receiptImage}
-                alt="Receipt preview"
-                className="w-9 h-9 rounded-lg object-cover border border-cyan-500/50 shrink-0"
-              />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <ImageIcon className="w-3 h-3 text-cyan-400" />
-                  <span className="text-xs font-semibold text-white">Receipt attached</span>
-                </div>
-                <p className="text-[10px] text-cyan-300 font-mono truncate">Uploads to Drive when you save</p>
-              </div>
+          <div className="mt-2.5 flex items-center gap-2.5">
+            <img src={receiptImage} alt="Receipt preview" className="w-9 h-9 rounded-lg object-cover border border-[var(--line)]" />
+            <div className="min-w-0 flex-1">
+              <p className="text-[10.5px] text-[#d7dfea]">Receipt attached</p>
+              <p className="text-[9.5px] text-[var(--faint)]">Uploads to Drive when you save</p>
             </div>
-
             <button
               type="button"
               onClick={handleRemoveReceipt}
-              className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+              className="p-1 text-[var(--faint)] hover:text-rose-300 transition cursor-pointer"
               title="Remove receipt"
             >
               <X className="w-4 h-4" />
@@ -666,106 +560,75 @@ export const LogScreen: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Multi-Item Auto-Split Detection Card */}
         {isMultiItem && detectedSplitItems && (
-          <div className="mt-2.5 p-3 rounded-xl bg-[#1e293b] border border-slate-700 animate-in fade-in slide-in-from-top-2 duration-200">
-            <div className="flex items-center justify-between text-xs font-semibold mb-2" style={{ color: 'var(--accent-color)' }}>
-              <span className="flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5" />
-                Detected {detectedSplitItems.length} split expenses:
+          <div className="mt-3 pt-3 border-t border-[var(--line)]">
+            <div className="flex items-center justify-between text-[10px] mb-1.5">
+              <span className="text-[var(--accent-text)] flex items-center gap-1">
+                <Sparkles className="w-3 h-3" />
+                {detectedSplitItems.length} split expenses
               </span>
-              <span className="font-mono text-white">
-                Total: ₦
-                {formatNaira(
-                  detectedSplitItems.reduce((acc, curr) => acc + curr.amount, 0)
-                )}
+              <span className="num text-[var(--muted)]">
+                ₦{formatNaira(detectedSplitItems.reduce((acc, curr) => acc + curr.amount, 0))}
               </span>
             </div>
-            <div className="space-y-1.5">
-              {detectedSplitItems.map((item, idx) => {
-                const cat = categoryMap[item.category] || categoryMap.misc;
-                return (
-                  <div
-                    key={idx}
-                    className="flex items-center justify-between bg-slate-900/80 px-2.5 py-1.5 rounded-lg border border-slate-700/60 text-xs"
-                  >
-                    <div className="flex items-center gap-2">
-                      <span>{cat.emoji}</span>
-                      <span className="text-slate-300 font-medium">{item.note}</span>
-                      <span className="text-[10px] text-slate-500 font-mono">({cat.name})</span>
-                    </div>
-                    <span className="font-mono font-bold" style={{ color: 'var(--accent-color)' }}>
-                      ₦{formatNaira(item.amount)}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
+            {detectedSplitItems.map((item, idx) => {
+              const cat = categoryMap[item.category] || categoryMap.misc;
+              return (
+                <div key={idx} className="flex items-center justify-between py-1 text-[10.5px]">
+                  <span className="text-[#c3cddc]">
+                    {cat.name} · {item.note}
+                  </span>
+                  <span className="num text-[var(--muted)]">₦{formatNaira(item.amount)}</span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* Warning / Error message */}
       {errorMessage && (
-        <div className="mb-3.5 p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs flex items-center gap-2 animate-in fade-in">
-          <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+        <div className="mt-3 flex items-center gap-2 text-[10.5px] text-rose-300">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
           <span>{errorMessage}</span>
         </div>
       )}
 
-      {/* 6. Submit Button: ZERO-DELAY OPTIMISTIC SUBMIT */}
-      <div className={isShaking ? 'animate-shake' : ''}>
+      {budgetInfo && (
+        <div className="mt-5">
+          <div className="flex items-baseline justify-between text-[10px] text-[var(--faint)] num">
+            <span>Today so far</span>
+            <span>
+              ₦{formatNaira(budgetInfo.spent)} of ₦{formatNaira(budgetInfo.dailyBudget)}
+            </span>
+          </div>
+          <div className="h-[2px] rounded-full bg-[var(--track)] mt-1.5 overflow-hidden">
+            <div
+              className="h-full rounded-full"
+              style={{
+                width: `${Math.min(100, budgetInfo.percent)}%`,
+                backgroundColor: budgetInfo.isExceeded ? '#fb7185' : 'var(--accent-color)',
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      <div className={`mt-6 ${isShaking ? 'animate-shake' : ''}`}>
         <button
           type="button"
           onClick={() => handleSubmit()}
-          disabled={isSubmitting || isCompressingReceipt}
-          className={`w-full py-4 px-6 rounded-2xl font-bold text-base transition-all duration-200 flex items-center justify-center select-none touch-manipulation border shadow-lg ${
-            isNoteEmpty || isSubmitting || isCompressingReceipt
-              ? 'cursor-not-allowed'
-              : 'cursor-pointer active:scale-[0.98]'
-          }`}
-          style={{
-            backgroundColor: justLogged
-              ? '#10b981'
-              : isNoteEmpty
-              ? 'var(--accent-bg)'
-              : 'var(--accent-color)',
-            borderColor: isNoteEmpty ? 'var(--accent-border)' : 'transparent',
-            color: isNoteEmpty ? 'var(--accent-color)' : '#ffffff',
-            boxShadow: justLogged
-              ? '0 0 24px rgba(16, 185, 129, 0.4)'
-              : isNoteEmpty
-              ? 'none'
-              : '0 8px 24px var(--accent-ring)',
-            opacity: isNoteEmpty ? 0.85 : 1,
-          }}
+          disabled={isNoteEmpty || ctaAmount <= 0 || isSubmitting || isCompressingReceipt}
+          className="w-full h-[52px] rounded-[15px] text-[14px] font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.99] num disabled:cursor-not-allowed"
+          style={
+            isNoteEmpty || ctaAmount <= 0
+              ? { backgroundColor: 'var(--panel)', color: 'var(--faint)' }
+              : { backgroundColor: 'var(--accent-color)', color: 'var(--accent-ink)' }
+          }
         >
-          {justLogged ? (
-            <div className="flex items-center gap-2 animate-in zoom-in-75 duration-150">
-              <Check className="w-5 h-5 stroke-[3] text-white" />
-              <span className="font-bold tracking-tight text-white">Logged!</span>
-            </div>
-          ) : isSubmitting ? (
-            <div className="flex items-center gap-2">
-              <span>Saving to the sheet…</span>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2">
-              <span>
-                {isMultiItem && detectedSplitItems
-                  ? `Log ${detectedSplitItems.length} Expenses (Batch)`
-                  : 'Log Expense'}
-              </span>
-              <ArrowRight className="w-4 h-4 stroke-[2.5]" />
-            </div>
-          )}
+          {isSubmitting ? 'Saving…' : ctaAmount > 0 ? `Log ₦${formatNaira(ctaAmount)}` : 'Log expense'}
         </button>
+        <p className="text-center text-[10px] text-[var(--faint)] mt-2.5">Saves to {saveLabel}</p>
       </div>
-
-      {/* Speed Tip */}
-      <p className="text-center text-[11px] text-slate-500 mt-3 font-mono">
-        Note is required • Emojis & Theme customizable in Config
-      </p>
     </div>
   );
 };

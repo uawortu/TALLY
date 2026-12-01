@@ -5,7 +5,7 @@ export const BASE_CATEGORIES: CategoryDef[] = [
     id: 'food',
     name: 'Food',
     emoji: '🍲',
-    color: '#10b981', // emerald
+    color: '#2fbf8f', // emerald
     bgColor: 'bg-emerald-500/15',
     borderColor: 'border-emerald-500/40',
     keywords: [
@@ -20,7 +20,7 @@ export const BASE_CATEGORIES: CategoryDef[] = [
     id: 'airtime',
     name: 'Airtime',
     emoji: '📲',
-    color: '#06b6d4', // cyan
+    color: '#7aa7e8', // cyan
     bgColor: 'bg-cyan-500/15',
     borderColor: 'border-cyan-500/40',
     keywords: [
@@ -32,7 +32,7 @@ export const BASE_CATEGORIES: CategoryDef[] = [
     id: 'transport',
     name: 'Transportation',
     emoji: '🛺',
-    color: '#f59e0b', // amber
+    color: '#ddb15c', // amber
     bgColor: 'bg-amber-500/15',
     borderColor: 'border-amber-500/40',
     keywords: [
@@ -45,7 +45,7 @@ export const BASE_CATEGORIES: CategoryDef[] = [
     id: 'misc',
     name: 'Miscellaneous',
     emoji: '📦',
-    color: '#8b5cf6', // purple
+    color: '#a493e6', // purple
     bgColor: 'bg-purple-500/15',
     borderColor: 'border-purple-500/40',
     keywords: [
@@ -58,7 +58,7 @@ export const BASE_CATEGORIES: CategoryDef[] = [
     id: 'electricity',
     name: 'Electricity',
     emoji: '💡',
-    color: '#eab308', // yellow
+    color: '#dd8fa8', // yellow
     bgColor: 'bg-yellow-500/15',
     borderColor: 'border-yellow-500/40',
     keywords: [
@@ -70,7 +70,7 @@ export const BASE_CATEGORIES: CategoryDef[] = [
     id: 'pos',
     name: 'POS',
     emoji: '🏧',
-    color: '#ec4899', // pink
+    color: '#93a1b5', // pink
     bgColor: 'bg-pink-500/15',
     borderColor: 'border-pink-500/40',
     keywords: [

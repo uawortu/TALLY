@@ -60,15 +60,23 @@ interface Props {
 }
 
 const CATEGORY_COLORS: Record<CategoryId, { bg: string; text: string; hex: string }> = {
-  food: { bg: 'bg-emerald-500', text: 'text-emerald-400', hex: '#10b981' },
-  airtime: { bg: 'bg-sky-500', text: 'text-sky-400', hex: '#0ea5e9' },
-  transport: { bg: 'bg-amber-500', text: 'text-amber-400', hex: '#f59e0b' },
-  misc: { bg: 'bg-purple-500', text: 'text-purple-400', hex: '#a855f7' },
-  electricity: { bg: 'bg-yellow-400', text: 'text-yellow-300', hex: '#facc15' },
-  pos: { bg: 'bg-rose-500', text: 'text-rose-400', hex: '#f43f5e' },
+  food: { bg: 'bg-emerald-500', text: 'text-emerald-400', hex: '#2fbf8f' },
+  airtime: { bg: 'bg-sky-500', text: 'text-sky-400', hex: '#7aa7e8' },
+  transport: { bg: 'bg-amber-500', text: 'text-amber-400', hex: '#ddb15c' },
+  misc: { bg: 'bg-purple-500', text: 'text-purple-400', hex: '#a493e6' },
+  electricity: { bg: 'bg-pink-400', text: 'text-pink-300', hex: '#dd8fa8' },
+  pos: { bg: 'bg-slate-400', text: 'text-slate-300', hex: '#93a1b5' },
 };
 
 const STACK_CATEGORIES: CategoryId[] = ['food', 'airtime', 'transport', 'misc', 'electricity', 'pos'];
+const SHORT_CATEGORY: Record<CategoryId, string> = {
+  food: 'Food',
+  airtime: 'Airtime',
+  transport: 'Transport',
+  misc: 'Misc',
+  electricity: 'Power',
+  pos: 'POS',
+};
 
 const DEFAULT_CARDS: StatsCardLayoutItem[] = [
   { id: 'totalSpend', visible: true },
@@ -334,382 +342,259 @@ export const StatsScreen: React.FC<Props> = ({
     ? new Date(snapshot.fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : null;
 
-  const renderTotalSpendCard = () => (
-    <div key="totalSpend" className="rounded-2xl bg-gradient-to-br from-[#1e293b] to-slate-900 border border-slate-700/80 p-5 shadow-xl relative overflow-hidden">
-      <div
-        className="absolute -right-6 -bottom-6 w-32 h-32 rounded-full blur-3xl opacity-20 pointer-events-none"
-        style={{ backgroundColor: 'var(--accent-color)' }}
-      />
+  const renderTotalSpendCard = () => {
+    const budget = snapshot?.budget?.total || 0;
+    const over = budget > 0 && totalSpent > budget;
+    const pct = budget > 0 ? Math.min(100, (totalSpent / budget) * 100) : 0;
+    const left = Math.abs(budget - totalSpent);
 
-      <div className="flex items-center justify-between text-xs text-slate-400 font-medium mb-1">
-        <span className="flex items-center gap-1.5">
-          <TrendingUp className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
-          Total Monthly Spend
-        </span>
-      </div>
-
-      <div className="text-3xl font-extrabold text-white font-mono tracking-tight my-1">
-        {snapshot ? `₦${formatNaira(totalSpent)}` : status === 'error' ? '—' : 'Loading…'}
-      </div>
-
-      {snapshot?.budget && snapshot.budget.total > 0 && (
-        <div className="flex items-center justify-between text-xs py-1 px-2.5 rounded-lg bg-slate-900/80 border border-slate-700/60 my-2">
-          <div className="flex items-center gap-1.5 text-slate-300">
-            <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Target Budget</span>
-            <span className="font-mono font-bold text-white">₦{formatNaira(snapshot.budget.total)}</span>
-          </div>
-          <div className="text-right font-mono text-[11px]">
-            {snapshot.budget.total >= totalSpent ? (
-              <span className="text-emerald-400 font-semibold">
-                ₦{formatNaira(snapshot.budget.total - totalSpent)} left
-              </span>
-            ) : (
-              <span className="text-rose-400 font-semibold">
-                ₦{formatNaira(totalSpent - snapshot.budget.total)} over
-              </span>
-            )}
-          </div>
+    return (
+      <section key="totalSpend" className="pt-1">
+        <div className="flex items-center justify-between">
+          <span className="text-[12px] text-[var(--muted)]">{activeMonthName.charAt(0) + activeMonthName.slice(1).toLowerCase()}</span>
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={isRefreshing}
+            className="p-1 -mr-1 text-[var(--faint)] hover:text-[var(--muted)] transition cursor-pointer disabled:opacity-60"
+            title="Sync with the sheet"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+          </button>
         </div>
-      )}
 
-      {snapshot?.budget && snapshot.budget.total > 0 && (
-        <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden mb-2">
-          <div
-            className="h-full rounded-full transition-all"
-            style={{
-              width: `${Math.min(100, (totalSpent / snapshot.budget.total) * 100)}%`,
-              backgroundColor: totalSpent > snapshot.budget.total ? '#fb7185' : 'var(--accent-color)',
-            }}
-          />
+        <div className="flex items-baseline gap-2 mt-1.5">
+          <span className="text-[24px] font-medium text-[#7f8da1] leading-none">₦</span>
+          <span className="display num text-[44px] leading-none text-[var(--ink)]">
+            {snapshot ? formatNaira(totalSpent) : status === 'error' ? '—' : '···'}
+          </span>
         </div>
-      )}
 
-      <div className="flex items-center justify-between text-[11px] text-slate-400">
-        <span>
-          Showing <strong className="text-slate-200">{activeMonthName}</strong>
-        </span>
-        <span className="font-mono">
-          {snapshot ? `${monthTransactions.length} entries${syncedAt ? ` · ${syncedAt}` : ''}` : 'Not loaded'}
-        </span>
-      </div>
-    </div>
-  );
+        <div className="flex items-baseline justify-between mt-2.5 text-[11.5px] num">
+          <span className="text-[var(--faint)]">
+            {budget > 0 ? `of ₦${formatNaira(budget)}` : 'no monthly budget set'}
+          </span>
+          {budget > 0 && (
+            <span className="font-medium" style={{ color: over ? '#fb7185' : 'var(--accent-text)' }}>
+              ₦{formatNaira(left)} {over ? 'over' : 'left'}
+            </span>
+          )}
+        </div>
+
+        {budget > 0 && (
+          <div className="h-[3px] rounded-full bg-[var(--track)] mt-3 overflow-hidden">
+            <div
+              className="h-full rounded-full transition-all"
+              style={{ width: `${pct}%`, backgroundColor: over ? '#fb7185' : 'var(--accent-color)' }}
+            />
+          </div>
+        )}
+
+        <div className="flex items-baseline justify-between mt-2 text-[10.5px] text-[var(--faint)] num">
+          <span>{monthTransactions.length} {monthTransactions.length === 1 ? 'entry' : 'entries'}</span>
+          <span>{syncedAt ? `Updated ${syncedAt}` : 'Not loaded'}</span>
+        </div>
+      </section>
+    );
+  };
 
   const renderStackedBarChartCard = () => {
     const maxVal = Math.max(...chartBars.map((bar) => bar.total), 0);
-    const niceMax = maxVal > 0 ? Math.max(5000, Math.ceil((maxVal * 1.15) / 1000) * 1000) : 5000;
+    const niceMax = maxVal > 0 ? Math.max(1000, Math.ceil((maxVal * 1.12) / 1000) * 1000) : 5000;
 
     const svgWidth = 420;
-    const svgHeight = 175;
-    const paddingLeft = 44;
-    const paddingRight = 14;
-    const paddingTop = 16;
-    const paddingBottom = 26;
-
-    const plotWidth = svgWidth - paddingLeft - paddingRight;
-    const plotHeight = svgHeight - paddingTop - paddingBottom;
-    const baselineY = paddingTop + plotHeight;
+    const svgHeight = 148;
+    const pl = 6;
+    const pr = 6;
+    const pt = 10;
+    const pb = 18;
+    const plotW = svgWidth - pl - pr;
+    const plotH = svgHeight - pt - pb;
+    const baselineY = pt + plotH;
 
     const count = chartBars.length || 1;
-    const gap = count > 20 ? 3 : count > 10 ? 6 : 14;
-    const totalGap = gap * (count - 1);
-    const barWidth = Math.max(4, Math.min(32, (plotWidth - totalGap) / count));
-    const effectivePlotWidth = count * barWidth + totalGap;
-    const startX = paddingLeft + (plotWidth - effectivePlotWidth) / 2;
-    const gridTicks = [niceMax, niceMax * 0.66, niceMax * 0.33, 0];
-    const needsAll = timeframe === 'Quarter' || timeframe === 'Year';
+    const gap = count > 20 ? 3 : count > 10 ? 5 : 10;
+    const barWidth = Math.max(3, Math.min(26, (plotW - gap * (count - 1)) / count));
+    const startX = pl + (plotW - (count * barWidth + gap * (count - 1))) / 2;
+
+    const dailyBudget =
+      snapshot?.budget && snapshot.budget.total > 0 ? snapshot.budget.total / daysInMonth(activeMonth) : 0;
+    const budgetY =
+      dailyBudget > 0 && dailyBudget <= niceMax ? pt + (1 - dailyBudget / niceMax) * plotH : null;
+
+    const timeframes: Timeframe[] = ['Week', 'Month', 'Quarter', 'Year'];
 
     return (
-      <div key="scoreChart" className="p-4 rounded-2xl bg-[#1e293b] border border-slate-700/80 shadow-md space-y-3 relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-36 h-36 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
-
-        <div className="flex items-center justify-between relative z-10">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-cyan-400 uppercase tracking-widest flex items-center gap-1.5">
-              <BarChart3 className="w-3.5 h-3.5 text-cyan-400" />
-              Expense Distribution
-            </span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-cyan-950/80 text-cyan-300 border border-cyan-500/30">
-              Stacked
-            </span>
-          </div>
-
-          <div className="relative">
-            <select
-              value={timeframe}
-              onChange={(e) => {
-                triggerLightHaptic(hapticEnabled);
-                setTimeframe(e.target.value as Timeframe);
-                setSelectedBarIdx(null);
-              }}
-              className="bg-slate-900 border border-slate-700/90 text-slate-200 text-xs rounded-xl px-2.5 py-1.5 pr-7 font-medium appearance-none focus:outline-none focus:border-cyan-500 cursor-pointer shadow-sm hover:border-slate-600 transition"
-            >
-              <option value="Week">Week</option>
-              <option value="Month">Month (Daily)</option>
-              <option value="Quarter">Quarter (Weekly)</option>
-              <option value="Year">Year (Monthly)</option>
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-2.5 pointer-events-none" />
+      <section key="scoreChart" className="pt-4 mt-1 border-t border-[var(--line)]">
+        <div className="flex items-center justify-between mb-1">
+          <span className="text-[11px] text-[var(--muted)]">Daily spend</span>
+          <div className="flex items-center gap-0.5">
+            {timeframes.map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={() => {
+                  triggerLightHaptic(hapticEnabled);
+                  setTimeframe(tf);
+                  setSelectedBarIdx(null);
+                }}
+                className={`px-2 py-1 rounded-md text-[10px] font-medium transition cursor-pointer ${
+                  timeframe === tf ? 'text-[var(--ink)] bg-[var(--panel)] border border-[var(--line)]' : 'text-[var(--faint)] hover:text-[var(--muted)]'
+                }`}
+              >
+                {tf}
+              </button>
+            ))}
           </div>
         </div>
 
-        {needsAll && !allMonths && (
-          <p className="text-[10px] text-slate-400 font-mono flex items-center gap-1.5">
+        {timeframe !== 'Week' && timeframe !== 'Month' && !allMonths && (
+          <button
+            type="button"
+            onClick={onRequestAllMonths}
+            className="text-[10px] text-[var(--faint)] flex items-center gap-1.5 mb-1 cursor-pointer"
+          >
             <RefreshCw className={`w-3 h-3 ${allMonthsLoading ? 'animate-spin' : ''}`} />
-            {allMonthsLoading ? 'Loading every month from the ledger…' : 'Tap refresh if this stays empty.'}
-          </p>
+            {allMonthsLoading ? 'Loading every month…' : 'Load every month'}
+          </button>
         )}
 
-        <div className="w-full bg-[#131b2e]/90 rounded-xl p-2.5 border border-slate-800/80 relative">
-          <svg viewBox={`0 0 ${svgWidth} ${svgHeight}`} className="w-full h-auto overflow-visible select-none">
-            {gridTicks.map((tick, index) => {
-              const y = paddingTop + (1 - tick / niceMax) * plotHeight;
-              return (
-                <g key={index}>
-                  <line
-                    x1={paddingLeft - 4}
-                    y1={y}
-                    x2={svgWidth - paddingRight}
-                    y2={y}
-                    stroke="#334155"
-                    strokeWidth="1"
-                    strokeDasharray="3 3"
-                    opacity="0.5"
-                  />
-                  <text
-                    x={paddingLeft - 8}
-                    y={y + 3.5}
-                    textAnchor="end"
-                    fill="#64748b"
-                    fontSize="9"
-                    fontFamily="ui-monospace, monospace"
-                    fontWeight="600"
-                  >
-                    ₦{formatCompact(tick)}
-                  </text>
-                </g>
-              );
-            })}
+        <svg viewBox={`0 0 ${svgWidth} ${svgHeight}`} className="w-full h-auto select-none overflow-visible">
+          {budgetY !== null && (
+            <g>
+              <line
+                x1={pl}
+                y1={budgetY}
+                x2={svgWidth - pr}
+                y2={budgetY}
+                stroke="var(--line-strong, rgba(255,255,255,.14))"
+                strokeWidth="1"
+                strokeDasharray="3 4"
+              />
+              <text x={pl + 2} y={budgetY - 4} textAnchor="start" fill="var(--faint)" fontSize="8.5">
+                ₦{formatCompact(dailyBudget)}/day
+              </text>
+            </g>
+          )}
 
-            {chartBars.map((bar, index) => {
-              const barX = startX + index * (barWidth + gap);
-              const isSelected = activeSelectedBar?.id === bar.id;
-              let currentBottomY = baselineY;
-              const renderedSegments = bar.segments.map((segment, segmentIndex) => {
-                const segmentHeight = Math.max(1.5, (segment.amount / niceMax) * plotHeight);
-                const segmentY = currentBottomY - segmentHeight;
-                currentBottomY -= segmentHeight;
-                return (
-                  <rect
-                    key={segment.category}
-                    x={barX}
-                    y={segmentY}
-                    width={barWidth}
-                    height={segmentHeight}
-                    fill={segment.color}
-                    rx={segmentIndex === bar.segments.length - 1 ? 2.5 : 0}
-                    className="transition-all duration-300 pointer-events-none"
-                  />
-                );
-              });
+          <line x1={pl} y1={baselineY} x2={svgWidth - pr} y2={baselineY} stroke="var(--line)" strokeWidth="1" />
 
-              return (
-                <g key={bar.id}>
-                  {isSelected && (
-                    <rect
-                      x={barX - 2.5}
-                      y={paddingTop}
-                      width={barWidth + 5}
-                      height={plotHeight + 2}
-                      fill="#06b6d4"
-                      fillOpacity="0.12"
-                      rx="4"
-                    />
-                  )}
+          {chartBars.map((bar, index) => {
+            const barX = startX + index * (barWidth + gap);
+            const isSelected = activeSelectedBar?.id === bar.id;
+            let currentBottomY = baselineY;
 
-                  {bar.total === 0 ? (
-                    <rect x={barX} y={baselineY - 2} width={barWidth} height={2} fill="#334155" rx="1" />
-                  ) : (
-                    renderedSegments
-                  )}
-
-                  {isSelected && (
-                    <circle
-                      cx={barX + barWidth / 2}
-                      cy={Math.max(paddingTop + 4, currentBottomY - 4)}
-                      r="2.5"
-                      fill="#00f59b"
-                      stroke="#ffffff"
-                      strokeWidth="1"
-                    />
-                  )}
-
-                  {bar.label && (
-                    <text
-                      x={barX + barWidth / 2}
-                      y={svgHeight - 8}
-                      textAnchor="middle"
-                      fill={isSelected ? '#06b6d4' : '#64748b'}
-                      fontSize={count > 20 ? '7.5' : '9'}
-                      fontWeight={isSelected ? 'bold' : 'normal'}
-                      fontFamily="ui-monospace, monospace"
-                      className="pointer-events-none"
-                    >
-                      {bar.label}
-                    </text>
-                  )}
-
+            return (
+              <g key={bar.id}>
+                {isSelected && (
                   <rect
                     x={barX - Math.max(2, gap / 2)}
-                    y={paddingTop}
+                    y={pt}
                     width={barWidth + Math.max(4, gap)}
-                    height={plotHeight + 22}
-                    fill="transparent"
-                    onClick={() => {
-                      triggerLightHaptic(hapticEnabled);
-                      setSelectedBarIdx(index);
-                    }}
-                    onMouseEnter={() => setSelectedBarIdx(index)}
-                    className="cursor-pointer"
+                    height={plotH + 2}
+                    fill="rgba(255,255,255,.04)"
+                    rx="4"
                   />
-                </g>
-              );
-            })}
-          </svg>
-        </div>
+                )}
+
+                {bar.total === 0 ? (
+                  <rect x={barX} y={baselineY - 1.5} width={barWidth} height={1.5} fill="var(--track)" rx="1" />
+                ) : (
+                  bar.segments.map((segment, segmentIndex) => {
+                    const segmentHeight = Math.max(1.5, (segment.amount / niceMax) * plotH);
+                    const segmentY = currentBottomY - segmentHeight;
+                    currentBottomY -= segmentHeight;
+                    return (
+                      <rect
+                        key={segment.category}
+                        x={barX}
+                        y={segmentY}
+                        width={barWidth}
+                        height={segmentHeight}
+                        fill={segment.color}
+                        rx={segmentIndex === bar.segments.length - 1 ? 1.5 : 0}
+                        className="pointer-events-none"
+                      />
+                    );
+                  })
+                )}
+
+                {bar.label && (
+                  <text
+                    x={barX + barWidth / 2}
+                    y={svgHeight - 6}
+                    textAnchor="middle"
+                    fill={isSelected ? 'var(--muted)' : 'var(--faint)'}
+                    fontSize="8"
+                    className="pointer-events-none num"
+                  >
+                    {bar.label}
+                  </text>
+                )}
+
+                <rect
+                  x={barX - Math.max(2, gap / 2)}
+                  y={pt}
+                  width={barWidth + Math.max(4, gap)}
+                  height={plotH + 18}
+                  fill="transparent"
+                  onClick={() => {
+                    triggerLightHaptic(hapticEnabled);
+                    setSelectedBarIdx(index);
+                  }}
+                  onMouseEnter={() => setSelectedBarIdx(index)}
+                  className="cursor-pointer"
+                />
+              </g>
+            );
+          })}
+        </svg>
 
         {activeSelectedBar && (
-          <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-700/80 shadow-md space-y-2">
-            <div className="flex items-center justify-between pb-1.5 border-b border-slate-800 text-xs">
-              <div className="flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-cyan-400" />
-                <span className="font-bold text-white">{activeSelectedBar.fullDate}</span>
-              </div>
-              <span className="font-mono font-extrabold text-white text-sm">
-                Total: ₦{formatNaira(activeSelectedBar.total)}
-              </span>
-            </div>
-
-            {activeSelectedBar.total > 0 ? (
-              <div className="grid grid-cols-2 gap-1.5">
-                {STACK_CATEGORIES.map((catId) => {
-                  const amount = activeSelectedBar.breakdown[catId] || 0;
-                  if (amount <= 0) return null;
-                  const cat = CATEGORY_MAP[catId];
-                  const percent = Math.round((amount / activeSelectedBar.total) * 100);
-                  return (
-                    <div
-                      key={catId}
-                      className="flex items-center justify-between p-2 rounded-lg bg-slate-950/70 border border-slate-800 text-xs"
-                    >
-                      <span className="flex items-center gap-1.5 truncate text-slate-300">
-                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: CATEGORY_COLORS[catId].hex }} />
-                        <span className="truncate">
-                          {cat?.emoji} {cat?.name}
-                        </span>
-                      </span>
-                      <span className="font-mono font-bold text-white shrink-0 ml-1">
-                        ₦{formatNaira(amount)}
-                        <span className="text-[10px] text-slate-400 ml-1 font-normal font-mono">{percent}%</span>
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="text-[11px] text-slate-400 font-mono text-center py-1">₦0 recorded • No expenses for this date</p>
-            )}
+          <div className="flex items-baseline gap-2 mt-1.5 text-[10px] num">
+            <span className="text-[var(--muted)] shrink-0">{activeSelectedBar.fullDate}</span>
+            <span className="text-[var(--faint)] truncate">
+              {STACK_CATEGORIES.filter((cat) => (activeSelectedBar.breakdown[cat] || 0) > 0)
+                .map((cat) => SHORT_CATEGORY[cat])
+                .join(' · ') || 'nothing logged'}
+            </span>
+            <span className="text-[var(--ink)] font-medium ml-auto shrink-0">₦{formatNaira(activeSelectedBar.total)}</span>
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1 text-[10px] text-slate-400 border-t border-slate-800/80">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2.5">
           {CATEGORIES.map((cat) => (
-            <div key={cat.id} className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: CATEGORY_COLORS[cat.id].hex }} />
-              <span className="text-slate-300">{cat.name}</span>
-            </div>
+            <span key={cat.id} className="flex items-center gap-1 text-[9.5px] text-[var(--faint)]">
+              <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: CATEGORY_COLORS[cat.id].hex }} />
+              {SHORT_CATEGORY[cat.id]}
+            </span>
           ))}
         </div>
-      </div>
+      </section>
     );
   };
 
   const renderCategoryBreakdownCard = () => (
-    <div key="categoryBreakdown" className="space-y-4">
-      <div className="p-4 rounded-2xl bg-[#1e293b] border border-slate-700/80 shadow-md space-y-2.5">
-        <div className="flex items-center justify-between text-xs">
-          <span className="font-semibold text-slate-300 uppercase tracking-wider">Spending Distribution</span>
-          <span className="font-mono text-slate-400 text-[11px]">
-            {totalSpent > 0 ? '100% of Total' : 'No spend recorded'}
-          </span>
-        </div>
-
-        <div className="w-full h-3 bg-slate-900 rounded-full overflow-hidden flex shadow-inner">
-          {totalSpent > 0 ? (
-            CATEGORIES.map((cat) => {
-              const data = categoryTotals[cat.id];
-              const percent = (data.total / totalSpent) * 100;
-              if (percent <= 0) return null;
-              return (
-                <div
-                  key={cat.id}
-                  style={{ width: `${percent}%`, backgroundColor: CATEGORY_COLORS[cat.id].hex }}
-                  className="h-full transition-all duration-500 first:rounded-l-full last:rounded-r-full"
-                  title={`${cat.name}: ₦${formatNaira(data.total)} (${Math.round(percent)}%)`}
-                />
-              );
-            })
-          ) : (
-            <div className="w-full h-full bg-slate-800 rounded-full" />
-          )}
-        </div>
-
-        {totalSpent > 0 && (
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 pt-1 text-[11px]">
-            {CATEGORIES.map((cat) => {
-              const data = categoryTotals[cat.id];
-              if (data.total <= 0) return null;
-              const percent = Math.round((data.total / totalSpent) * 100);
-              return (
-                <div key={cat.id} className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: CATEGORY_COLORS[cat.id].hex }} />
-                  <span className="text-slate-300 font-medium">
-                    {cat.emoji} {cat.name}
-                  </span>
-                  <span className="text-slate-400 font-mono text-[10px]">{percent}%</span>
-                </div>
-              );
-            })}
-          </div>
-        )}
+    <section key="categoryBreakdown" className="pt-4 mt-1 border-t border-[var(--line)]">
+      <div className="flex items-baseline justify-between mb-2.5">
+        <span className="text-[11px] text-[var(--muted)]">By category</span>
+        <span className="text-[10px] text-[var(--faint)]">this month</span>
       </div>
 
-      <div>
-        <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2.5">Category Breakdown</h3>
-        <div className="grid grid-cols-2 gap-2.5">
+      {totalSpent > 0 ? (
+        <div className="space-y-2.5">
           {CATEGORIES.map((cat) => {
             const data = categoryTotals[cat.id];
-            const percent = totalSpent > 0 ? Math.round((data.total / totalSpent) * 100) : 0;
+            if (data.total <= 0) return null;
+            const percent = Math.round((data.total / totalSpent) * 100);
             return (
-              <div
-                key={cat.id}
-                className="p-3 rounded-2xl bg-[#1e293b]/80 border border-slate-700/70 shadow-md relative overflow-hidden"
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-lg">{cat.emoji}</span>
-                    <span className="text-xs font-bold text-white truncate">{cat.name}</span>
-                  </div>
-                  <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
-                    {percent}%
-                  </span>
-                </div>
-
-                <div className="text-sm font-bold font-mono text-white mb-2">₦{formatNaira(data.total)}</div>
-
-                <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+              <div key={cat.id} className="grid grid-cols-[7px_1fr_auto] gap-x-2 items-center">
+                <span className="w-[7px] h-[7px] rounded-full" style={{ backgroundColor: CATEGORY_COLORS[cat.id].hex }} />
+                <span className="text-[11.5px] text-[#c3cddc]">{cat.name}</span>
+                <span className="text-[11.5px] num text-[var(--ink)] font-medium">₦{formatNaira(data.total)}</span>
+                <div className="col-start-2 col-span-2 h-[2px] rounded-full bg-[var(--track)] mt-1 overflow-hidden">
                   <div
-                    className="h-full rounded-full transition-all duration-500"
+                    className="h-full rounded-full"
                     style={{ width: `${percent}%`, backgroundColor: CATEGORY_COLORS[cat.id].hex }}
                   />
                 </div>
@@ -717,30 +602,26 @@ export const StatsScreen: React.FC<Props> = ({
             );
           })}
         </div>
-      </div>
-    </div>
+      ) : (
+        <p className="text-[11px] text-[var(--faint)] pb-1">Nothing logged in this month yet.</p>
+      )}
+    </section>
   );
 
-  const renderRecentFeedCard = () => {
-    const feedTitle = isCurrentMonth
-      ? 'Recent Transactions'
-      : `${activeMonthName} Transactions (${monthTransactions.length})`;
-
-    return (
-      <div key="recentFeed">
-        <RecentTransactions
-          transactions={monthTransactions}
-          pending={pendingEntries}
-          onDiscardPending={onDiscardPending}
-          onDeleteTransaction={onDeleteTransaction}
-          deletingId={deletingId}
-          hapticEnabled={hapticEnabled}
-          title={feedTitle}
-          onRetryPending={onRetryPending}
-        />
-      </div>
-    );
-  };
+  const renderRecentFeedCard = () => (
+    <section key="recentFeed" className="pt-4 mt-1 border-t border-[var(--line)]">
+      <RecentTransactions
+        transactions={monthTransactions}
+        pending={pendingEntries}
+        onDiscardPending={onDiscardPending}
+        onDeleteTransaction={onDeleteTransaction}
+        deletingId={deletingId}
+        hapticEnabled={hapticEnabled}
+        title="Entries"
+        onRetryPending={onRetryPending}
+      />
+    </section>
+  );
 
   const renderCardById = (cardId: StatsCardId) => {
     switch (cardId) {
@@ -757,36 +638,45 @@ export const StatsScreen: React.FC<Props> = ({
     }
   };
 
-  const visibleCards = layout.filter((card) => card.visible);
+  const otherCards = DEFAULT_CARDS.filter((card) => card.visible && card.id !== 'totalSpend');
 
   return (
-    <div className="w-full max-w-md mx-auto px-4 pb-28 pt-2 space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="flex items-center gap-1.5 text-xs text-slate-400 font-semibold uppercase tracking-wider">
-            <Calendar className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
-            <span>Target Month</span>
-          </div>
-          <h2 className="text-xl font-bold text-white tracking-tight">{activeMonthName}</h2>
-        </div>
-
-        <div className="flex items-center gap-2">
+    <div className="w-full max-w-md mx-auto px-5 pb-28 pt-1">
+      {error && (
+        <div className="flex items-start gap-2 mb-4 px-3 py-2.5 rounded-xl bg-rose-500/[.07] border border-rose-500/30 text-rose-200 text-[11px]">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <div className="flex-1">{error}</div>
           <button
             type="button"
             onClick={handleRefresh}
-            disabled={isRefreshing}
-            className="p-2.5 rounded-xl bg-[#1e293b] hover:bg-slate-700 active:scale-95 border border-slate-700 text-slate-300 transition flex items-center gap-1.5 text-xs font-semibold shadow-sm cursor-pointer"
+            className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-400/30 font-semibold shrink-0 cursor-pointer"
           >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
-              style={{ color: 'var(--accent-color)' }}
-            />
-            <span>{isRefreshing ? 'Syncing...' : 'Refresh'}</span>
+            Retry
           </button>
         </div>
-      </div>
+      )}
 
-      <div className="flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1">
+      {snapshot?.warnings?.length ? (
+        <div className="mb-4 px-3 py-2.5 rounded-xl bg-amber-500/[.06] border border-amber-500/25 text-amber-200/90 text-[10.5px] space-y-1">
+          {snapshot.warnings.map((warning, index) => (
+            <p key={index}>{warning}</p>
+          ))}
+          {snapshot.warnings.some((warning) => /tab shows/i.test(warning)) && (
+            <button
+              type="button"
+              onClick={handleReconcile}
+              disabled={isReconciling}
+              className="mt-1 text-[10.5px] font-semibold text-amber-300 underline underline-offset-2 disabled:opacity-60 cursor-pointer"
+            >
+              {isReconciling ? 'Reconciling…' : 'Adopt what was typed in the sheet'}
+            </button>
+          )}
+        </div>
+      ) : null}
+
+      {renderTotalSpendCard()}
+
+      <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-1 -mx-1 px-1 mt-4">
         {monthChips.map((key) => {
           const isActive = key === activeMonth;
           const [year, month] = key.split('-');
@@ -802,12 +692,12 @@ export const StatsScreen: React.FC<Props> = ({
                 triggerLightHaptic(hapticEnabled);
                 onSelectMonth(key);
               }}
-              className={`shrink-0 px-3 py-1.5 rounded-full text-[11px] font-semibold border transition cursor-pointer ${
+              className={`shrink-0 px-3 py-1.5 rounded-full text-[10.5px] font-medium border transition cursor-pointer ${
                 isActive
-                  ? 'text-slate-950 border-transparent shadow-sm'
-                  : 'bg-[#1e293b] text-slate-300 border-slate-700 hover:bg-slate-700'
+                  ? 'border-transparent'
+                  : 'border-[var(--line)] text-[#a9b5c6] hover:text-[var(--ink)]'
               }`}
-              style={isActive ? { backgroundColor: 'var(--accent-color)' } : undefined}
+              style={isActive ? { backgroundColor: 'var(--accent-color)', color: 'var(--accent-ink)' } : undefined}
             >
               {label}
             </button>
@@ -815,54 +705,16 @@ export const StatsScreen: React.FC<Props> = ({
         })}
       </div>
 
-      {error && (
-        <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-[11px]">
-          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-          <div className="flex-1">
-            <p className="font-semibold">Could not load {monthLabel(activeMonth)}</p>
-            <p className="opacity-80">{error}</p>
-          </div>
-          <button
-            type="button"
-            onClick={handleRefresh}
-            className="px-2 py-1 rounded-lg bg-rose-500/20 border border-rose-400/40 font-semibold shrink-0"
-          >
-            Retry
-          </button>
-        </div>
-      )}
+      {otherCards.map((card) => renderCardById(card.id))}
 
-      {snapshot?.warnings?.length ? (
-        <div className="p-3 rounded-xl bg-amber-950/50 border border-amber-500/40 text-amber-200 text-[11px] space-y-1">
-          {snapshot.warnings.map((warning, index) => (
-            <p key={index}>{warning}</p>
-          ))}
-          {snapshot.warnings.some((warning) => /tab shows/i.test(warning)) && (
-            <button
-              type="button"
-              onClick={handleReconcile}
-              disabled={isReconciling}
-              className="mt-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold transition disabled:opacity-60 cursor-pointer"
-            >
-              {isReconciling ? 'Reconciling…' : 'Reconcile now'}
-            </button>
-          )}
-        </div>
-      ) : null}
-
-      {visibleCards.map((item) => renderCardById(item.id))}
-
-      <div className="space-y-2.5 pt-2">
-        <button
-          type="button"
-          onClick={handleExportCSV}
-          disabled={monthTransactions.length === 0}
-          className="w-full py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-[0.98] border border-slate-700 text-white font-medium text-xs transition flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-        >
-          <Download className="w-4 h-4 text-emerald-400" />
-          <span>Export CSV ({monthTransactions.length} Records)</span>
-        </button>
-      </div>
+      <button
+        type="button"
+        onClick={handleExportCSV}
+        disabled={monthTransactions.length === 0}
+        className="w-full mt-4 py-3 text-[10.5px] text-[var(--faint)] hover:text-[var(--muted)] transition disabled:opacity-40 cursor-pointer"
+      >
+        Export {monthTransactions.length} {monthTransactions.length === 1 ? 'entry' : 'entries'} as CSV
+      </button>
     </div>
   );
 };

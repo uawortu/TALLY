@@ -111,9 +111,9 @@ export const ConfigScreen: React.FC<Props> = ({
   return (
     <div className="w-full max-w-md mx-auto px-4 pb-28 pt-2 space-y-4">
       {/* 1. Webhook Endpoint */}
-      <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-4 shadow-lg">
+      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
         <div className="flex items-center justify-between mb-2">
-          <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+          <label className="text-[11px] font-medium text-[var(--muted)] flex items-center gap-1.5">
             <Link2 className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
             <span>Google Apps Script Webhook URL</span>
           </label>
@@ -133,7 +133,7 @@ export const ConfigScreen: React.FC<Props> = ({
           value={webhookInput}
           onChange={(e) => handleSaveWebhook(e.target.value)}
           placeholder="https://script.google.com/macros/s/.../exec"
-          className="w-full bg-slate-900/90 border border-slate-700 focus:border-slate-500 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition mb-2"
+          className="w-full bg-[var(--app-bg)]/90 border border-[var(--line)] focus:border-slate-500 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition mb-2"
         />
 
         <div className="flex items-center justify-between gap-2 mt-2">
@@ -141,7 +141,7 @@ export const ConfigScreen: React.FC<Props> = ({
             type="button"
             onClick={handleTestConnection}
             disabled={testStatus.loading}
-            className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 border border-slate-700 text-xs font-semibold transition flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 border border-[var(--line)] text-xs font-semibold transition flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
           >
             {testStatus.loading ? (
               <RefreshCw className="w-3.5 h-3.5 animate-spin" style={{ color: 'var(--accent-color)' }} />
@@ -175,8 +175,8 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 2. Google Sheet Link (Deep-Link) */}
-      <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-4 shadow-lg">
-        <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
+        <label className="block text-[11px] font-medium text-[var(--muted)] mb-2 flex items-center gap-1.5">
           <FileSpreadsheet className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
           <span>Google Sheet Link (Deep-Link)</span>
         </label>
@@ -185,7 +185,7 @@ export const ConfigScreen: React.FC<Props> = ({
           value={sheetUrlInput}
           onChange={(e) => handleSaveSheetUrl(e.target.value)}
           placeholder="https://docs.google.com/spreadsheets/d/..."
-          className="w-full bg-slate-900/90 border border-slate-700 focus:border-slate-500 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition"
+          className="w-full bg-[var(--app-bg)]/90 border border-[var(--line)] focus:border-slate-500 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition"
         />
         <p className="text-[11px] text-slate-500 mt-1">
           Used by the link icon in the top-right header.
@@ -193,8 +193,8 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 2b. Receipt folder */}
-      <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-4 shadow-lg">
-        <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
+        <label className="block text-[11px] font-medium text-[var(--muted)] mb-2 flex items-center gap-1.5">
           <FolderOpen className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
           <span>Receipt Folder (Google Drive)</span>
         </label>
@@ -203,7 +203,7 @@ export const ConfigScreen: React.FC<Props> = ({
           value={receiptFolderInput}
           onChange={(e) => handleSaveReceiptFolder(e.target.value)}
           placeholder="https://drive.google.com/drive/folders/..."
-          className="w-full bg-slate-900/90 border border-slate-700 focus:border-slate-500 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition"
+          className="w-full bg-[var(--app-bg)]/90 border border-[var(--line)] focus:border-slate-500 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition"
         />
         <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
           Open the Drive folder you want, copy its link, paste it here. Leave blank to use a folder
@@ -213,40 +213,44 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 3. Appearance & Preferences: Theme Accent Dropdown & Target Month */}
-      <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-4 shadow-lg space-y-3.5">
-        <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg space-y-3.5">
+        <h2 className="text-[11px] font-medium text-[var(--muted)] flex items-center gap-1.5">
           <Palette className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
           <span>Appearance & Preferences</span>
         </h2>
 
-        {/* Compact Theme Accent Dropdown */}
+        {/* Theme swatches: six full palettes, not a dropdown */}
         <div>
-          <div className="flex items-center justify-between mb-1.5">
-            <label className="text-xs font-medium text-slate-300">Theme Accent</label>
-            <div className="flex items-center gap-1.5">
-              <span
-                className="w-3 h-3 rounded-full"
-                style={{ backgroundColor: selectedTheme.hex }}
-              />
-              <span className="text-[11px] font-mono text-slate-400">
-                {selectedTheme.name}
-              </span>
-            </div>
+          <div className="flex items-center justify-between mb-2">
+            <label className="text-xs font-medium text-slate-300">Theme</label>
+            <span className="text-[11px] text-slate-400">{selectedTheme.name}</span>
           </div>
 
-          <div className="relative">
-            <select
-              value={config.themeAccent}
-              onChange={(e) => handleThemeChange(e.target.value as ThemeAccentId)}
-              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-semibold text-white focus:outline-none transition appearance-none cursor-pointer pr-8"
-            >
-              {THEME_ACCENTS.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.hex})
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-3 pointer-events-none" />
+          <div className="grid grid-cols-3 gap-2">
+            {THEME_ACCENTS.map((t) => {
+              const active = config.themeAccent === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => handleThemeChange(t.id)}
+                  className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border transition cursor-pointer ${
+                    active
+                      ? 'border-[var(--accent-border)] bg-[var(--accent-bg)]'
+                      : 'border-[var(--line)] hover:border-slate-600'
+                  }`}
+                  title={`${t.name} theme`}
+                >
+                  <span
+                    className="w-[18px] h-[18px] rounded-full shrink-0"
+                    style={{ backgroundColor: t.hex, boxShadow: `0 0 0 3px ${t.bgRgba}` }}
+                  />
+                  <span className={`text-[11px] ${active ? 'text-white font-semibold' : 'text-slate-300'}`}>
+                    {t.name}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -254,9 +258,9 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 4. Daily Spend Target (Daily Budget) */}
-      <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-4 shadow-lg space-y-3">
+      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg space-y-3">
         <div className="flex items-center justify-between">
-          <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+          <label className="text-[11px] font-medium text-[var(--muted)] flex items-center gap-1.5">
             <Target className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
             <span>Daily Spend Target</span>
           </label>
@@ -280,7 +284,7 @@ export const ConfigScreen: React.FC<Props> = ({
             value={dailyBudgetInput}
             onChange={(e) => handleSaveDailyBudget(e.target.value)}
             placeholder="e.g., 5000 (0 to disable)"
-            className="w-full bg-slate-900/90 border border-slate-700 focus:border-slate-500 rounded-xl pl-8 pr-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition"
+            className="w-full bg-[var(--app-bg)]/90 border border-[var(--line)] focus:border-slate-500 rounded-xl pl-8 pr-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none transition"
           />
         </div>
 
@@ -290,14 +294,14 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 5. Sensory Settings */}
-      <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-4 shadow-lg">
-        <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">
+      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
+        <h2 className="text-[11px] font-medium text-[var(--muted)] mb-3">
           Sensory Feedback
         </h2>
 
         <div className="space-y-3">
           {/* Haptic Feedback Toggle */}
-          <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-900/60 border border-slate-700/60">
+          <div className="flex items-center justify-between p-2.5 rounded-xl bg-[var(--app-bg)]/60 border border-[var(--line)]">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-slate-800 flex items-center justify-center text-slate-300">
                 <Smartphone
@@ -334,9 +338,9 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 5. Connection status */}
-      <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-4 shadow-lg">
+      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
         <div className="flex items-center justify-between mb-3">
-          <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+          <h2 className="text-[11px] font-medium text-[var(--muted)] flex items-center gap-1.5">
             <Cloud className="w-3.5 h-3.5" style={{ color: 'var(--accent-color)' }} />
             <span>Sheet Status</span>
           </h2>
@@ -379,8 +383,8 @@ export const ConfigScreen: React.FC<Props> = ({
       </div>
 
       {/* 6. PWA Homescreen Install Card */}
-      <div className="rounded-2xl bg-[#1e293b] border border-slate-700/80 p-4 shadow-lg">
-        <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
+      <div className="rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-4 shadow-lg">
+        <h2 className="text-[11px] font-medium text-[var(--muted)] mb-2">
           PWA Installation
         </h2>
         <PWAInstallButton variant="full" />
@@ -389,7 +393,7 @@ export const ConfigScreen: React.FC<Props> = ({
       {/* Google Apps Script Modal */}
       {showScriptModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-          <div className="w-full max-w-md max-h-[90vh] flex flex-col rounded-2xl bg-[#1e293b] border border-slate-700 p-5 shadow-2xl relative text-left">
+          <div className="w-full max-w-md max-h-[90vh] flex flex-col rounded-2xl bg-[var(--panel)] border border-[var(--line)] p-5 shadow-2xl relative text-left">
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <h3 className="text-sm font-bold text-white flex items-center gap-2">
                 <FileSpreadsheet className="w-4 h-4" style={{ color: 'var(--accent-color)' }} />

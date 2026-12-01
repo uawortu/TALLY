@@ -592,7 +592,77 @@ function populateMonthTab(ss, sheet, key) {
   sheet.getRange(totalRow, 1).setValue('TOTAL').setFontWeight('bold');
   sheet.getRange(totalRow, 8).setValue('=SUM(H' + first + ':H' + last + ')').setNumberFormat('[$₦]#,##0.00');
   sheet.getRange(totalRow, 9).setValue('=SUM(I' + first + ':I' + last + ')').setNumberFormat('[$₦]#,##0.00');
+  styleMonthTab(sheet);
   return sheet;
+}
+
+/**
+ * Makes a month tab look like Tally: dark header band, frozen header, naira
+ * formats, right-aligned amounts, a soft zebra and a tinted TOTAL row.
+ * Formatting only — no values are read or written here.
+ */
+function styleMonthTab(sheet) {
+  if (!sheet || typeof sheet.setFrozenRows !== 'function' || typeof sheet.setColumnWidth !== 'function') return;
+  var layout = detectLayout(sheet);
+  if (!layout) return;
+
+  var lastCol = Math.max(sheet.getLastColumn(), 10);
+  var first = layout.headerRow + 1;
+  var last = layout.totalRow > first ? layout.totalRow - 1 : first + 30;
+
+  sheet.getRange(1, 1).setFontSize(16).setFontWeight('bold').setFontColor('#0E1521');
+
+  sheet
+    .getRange(layout.headerRow, 1, 1, lastCol)
+    .setBackground('#0E1521')
+    .setFontColor('#E9EEF7')
+    .setFontWeight('bold')
+    .setFontSize(9)
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle');
+  sheet.setRowHeight(layout.headerRow, 28);
+
+  sheet
+    .getRange(first, 1, last - first + 1, lastCol)
+    .setFontSize(10)
+    .setVerticalAlignment('middle')
+    .setFontColor('#1F2937');
+  sheet.getRange(first, 1, last - first + 1, 1).setHorizontalAlignment('left');
+  sheet.getRange(first, 2, last - first + 1, 7).setHorizontalAlignment('right');
+  sheet.getRange(first, 2, last - first + 1, 6).setNumberFormat('"₦"#,##0');
+  sheet.getRange(first, 8, last - first + 1, 1).setNumberFormat('"₦"#,##0').setFontWeight('bold');
+
+  for (var r = first; r <= last; r++) {
+    sheet.getRange(r, 1, 1, lastCol).setBackground((r - first) % 2 === 0 ? '#FFFFFF' : '#F8FAFC');
+  }
+
+  sheet
+    .getRange(layout.totalRow, 1, 1, lastCol)
+    .setBackground('#ECFDF5')
+    .setFontWeight('bold')
+    .setFontColor('#065F46');
+  sheet.getRange(layout.totalRow, 8, 1, 1).setNumberFormat('"₦"#,##0');
+
+  sheet.setFrozenRows(layout.headerRow);
+  sheet.setColumnWidth(1, 112);
+  for (var c = 2; c <= 7; c++) sheet.setColumnWidth(c, 96);
+  sheet.setColumnWidth(8, 112);
+  sheet.setColumnWidth(9, 96);
+  sheet.setColumnWidth(10, 220);
+}
+
+function styleAllMonthTabs() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var count = 0;
+  monthTabs(ss).forEach(function (tab) {
+    styleMonthTab(tab.sheet);
+    count++;
+  });
+  var template = ss.getSheetByName('TEMPLATE');
+  if (template) styleMonthTab(template);
+  var message = 'Styled ' + count + ' month tab(s)' + (template ? ' and TEMPLATE' : '') + '.';
+  Logger.log(message);
+  return message;
 }
 
 /** Returns the month tab, creating it from TEMPLATE (or the newest month tab). */
@@ -1789,6 +1859,7 @@ function onOpen() {
       .addItem('Repair ledger (duplicates + misfiled dates)', 'repairLedgerData')
       .addItem('Reconcile this month (adopt typed entries)', 'reconcileCurrentMonth')
       .addItem('Purge ledger rows from…', 'purgeLedgerPrompt')
+      .addItem('Style month tabs', 'styleAllMonthTabs')
       .addItem("Rebuild this month's tab", 'rebuildCurrentMonthTab')
       .addItem("Rebuild a month's tab…", 'repairMonthTabPrompt')
       .addItem("Create next month's tab", 'createNextMonthTab')

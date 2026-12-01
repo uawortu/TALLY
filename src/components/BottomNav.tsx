@@ -1,5 +1,5 @@
 import React from 'react';
-import { PlusCircle, BarChart3, Settings } from 'lucide-react';
+import { Plus, BarChart3, SlidersHorizontal } from 'lucide-react';
 import { triggerLightHaptic } from '../utils/haptics';
 
 export type TabType = 'log' | 'stats' | 'config';
@@ -23,25 +23,13 @@ export const BottomNav: React.FC<Props> = ({
   };
 
   const tabs: { id: TabType; label: string; icon: React.ReactNode }[] = [
-    {
-      id: 'log',
-      label: 'Log',
-      icon: <PlusCircle className="w-5 h-5 transition-transform group-active:scale-90" />,
-    },
-    {
-      id: 'stats',
-      label: 'Stats',
-      icon: <BarChart3 className="w-5 h-5 transition-transform group-active:scale-90" />,
-    },
-    {
-      id: 'config',
-      label: 'Config',
-      icon: <Settings className="w-5 h-5 transition-transform group-active:scale-90" />,
-    },
+    { id: 'log', label: 'Log', icon: <Plus className="w-[18px] h-[18px]" strokeWidth={1.8} /> },
+    { id: 'stats', label: 'Stats', icon: <BarChart3 className="w-[18px] h-[18px]" strokeWidth={1.8} /> },
+    { id: 'config', label: 'Settings', icon: <SlidersHorizontal className="w-[18px] h-[18px]" strokeWidth={1.8} /> },
   ];
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[#0b0f19]/95 backdrop-blur-xl border-t border-slate-800/80 pb-[env(safe-area-inset-bottom,0px)]">
+    <nav className="fixed bottom-0 left-0 right-0 z-40 bg-[var(--app-bg)]/92 backdrop-blur-xl border-t border-[var(--line)] pb-[env(safe-area-inset-bottom,0px)]">
       <div className="max-w-md mx-auto grid grid-cols-3 h-16 items-center px-4">
         {tabs.map((tab) => {
           const isActive = activeTab === tab.id;
@@ -49,34 +37,12 @@ export const BottomNav: React.FC<Props> = ({
             <button
               key={tab.id}
               onClick={() => handleTabClick(tab.id)}
-              className="relative group flex flex-col items-center justify-center py-1 transition-all select-none touch-manipulation cursor-pointer"
-              style={{
-                color: isActive ? 'var(--accent-color)' : '#94a3b8',
-              }}
+              className={`flex flex-col items-center justify-center gap-1 py-1 transition select-none touch-manipulation cursor-pointer ${
+                isActive ? 'text-[var(--accent-text)]' : 'text-[var(--faint)]'
+              }`}
             >
-              {/* Active glow indicator */}
-              {isActive && (
-                <span
-                  className="absolute -top-1 w-10 h-1 rounded-full transition-all duration-300"
-                  style={{
-                    backgroundColor: 'var(--accent-color)',
-                    boxShadow: '0 0 10px var(--accent-color)',
-                  }}
-                />
-              )}
-
-              <div className="relative mb-0.5">
-                {tab.icon}
-              </div>
-
-              <span
-                className={`text-[11px] tracking-tight font-medium ${
-                  isActive ? 'font-bold' : 'text-slate-400'
-                }`}
-                style={{
-                  color: isActive ? 'var(--accent-color)' : undefined,
-                }}
-              >
+              {tab.icon}
+              <span className={`text-[9.5px] tracking-tight ${isActive ? 'font-semibold' : 'font-medium'}`}>
                 {tab.label}
               </span>
             </button>

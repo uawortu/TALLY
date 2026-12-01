@@ -10,6 +10,14 @@ export interface ThemeAccentConfig {
   bgRgba: string;
   borderRgba: string;
   ringRgba: string;
+  /** Page background for this theme. */
+  bg: string;
+  /** Card / panel surface. */
+  panel: string;
+  /** Accent tuned for text on the dark background. */
+  accentText: string;
+  /** Ink used on top of the accent fill. */
+  accentInk: string;
 }
 
 export interface CategoryDef {
